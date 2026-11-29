@@ -26,9 +26,10 @@ conductor: ## Use as `make dev conductor` to turn on the hidden Conductor board
 setup: tools install env models services migrate ## Everything `dev` needs, without starting the apps
 
 tools: ## Verify node/pnpm/docker (enables pnpm via corepack if missing)
-	@command -v node >/dev/null || { echo "Node.js 22+ is required: https://nodejs.org"; exit 1; }
-	@node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)' || \
-		{ echo "Node.js 22+ is required (found $$(node -v))"; exit 1; }
+	@command -v node >/dev/null || { echo "Node.js 22.5+ is required: https://nodejs.org"; exit 1; }
+	@# 22.5 is the first release with node:sqlite (Workbench repo index and project memory).
+	@node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 5) ? 0 : 1)' || \
+		{ echo "Node.js 22.5+ is required (found $$(node -v))"; exit 1; }
 	@command -v pnpm >/dev/null || { echo "Enabling pnpm via corepack…"; corepack enable; }
 	@command -v docker >/dev/null || { echo "Docker is required: https://docs.docker.com/get-docker/"; exit 1; }
 	@docker info >/dev/null 2>&1 || { echo "Docker isn't running — start Docker Desktop and retry."; exit 1; }

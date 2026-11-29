@@ -4,12 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RepoMemory } from '../../src/lib/server/wrx/memory.js';
+import { ProjectMemory } from '../../src/lib/server/wrx/project-memory.js';
 
 const memories = new Map<string, RepoMemory>();
+let facts: ProjectMemory;
 vi.mock('../../src/lib/server/wrx/index.js', () => ({
 	agentForToken: () => null,
 	knownProjects: () => [],
 	spawnThread: () => null,
+	threadFacts: async (_userId: string, chat: { workspaceId: string }) => {
+		const index = memories.get(chat.workspaceId)!;
+		return { facts, workspaceId: chat.workspaceId, hashOf: (rel: string) => index.hashOf(rel) };
+	},
 	threadMemory: async (_userId: string, chat: { workspaceId: string }) => {
 		const m = memories.get(chat.workspaceId);
 		if (!m) throw new Error('workspaces entry not found');
@@ -19,6 +25,7 @@ vi.mock('../../src/lib/server/wrx/index.js', () => ({
 }));
 const { handleMessage } = await import('../../src/lib/server/mcp/protocol.js');
 const { repo } = await import('../../src/lib/server/mcp/repo-tools.js');
+const { memory } = await import('../../src/lib/server/mcp/memory-tools.js');
 
 let dir: string;
 const mk = (name: string, files: Record<string, string>) => {
@@ -41,9 +48,11 @@ beforeAll(() => {
 		'src/db.ts': 'export class Database {}\n'
 	});
 	mk('b', { 'lib/other.ts': 'export function verifyOther() {}\n' });
+	facts = new ProjectMemory(path.join(dir, 'state', 'project.db'));
 });
 afterAll(() => {
 	for (const m of memories.values()) m.close();
+	facts.close();
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -51,12 +60,21 @@ const call = async (workspaceId: string, name: string, args: object, canWrite = 
 	const reply = (await handleMessage(
 		{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
 		{
-			tools: repo,
+			tools: [...repo, ...memory],
 			canWrite,
 			instructions: '',
 			context: async () =>
 				({
-					agent: { userId: 'u', chat: { workspaceId }, member: { handle: 'claude' } }
+					agent: {
+						userId: 'u',
+						chat: {
+							id: 'c1',
+							title: 'harness',
+							workspaceId,
+							messages: [{ id: 'm1', role: 'user' }]
+						},
+						member: { handle: 'claude' }
+					}
 				}) as never
 		}
 	)) as { result: { content: { text: string }[]; isError?: boolean } };
@@ -113,5 +131,48 @@ describe('repo index MCP tools', () => {
 			about: 'A freshly made constant.'
 		});
 		expect((await call('a', 'repo_search', { query: 'freshly' }))[0].path).toBe('src/fresh.ts');
+	});
+});
+
+describe('project memory MCP tools', () => {
+	it('remember, recall, link to files and forget, scoped to the workspace', async () => {
+		const saved = await call('a', 'remember', {
+			text: 'Webhook verification must run before the body is parsed.',
+			type: 'gotcha',
+			confidence: 'confirmed',
+			files: ['./src/auth.ts']
+		});
+		expect(saved).toMatchObject({
+			scope: 'worktree',
+			files: ['src/auth.ts'],
+			source: { chatId: 'c1', thread: 'harness', by: 'claude' }
+		});
+		expect((await call('a', 'recall', { query: 'webhook body' })).facts[0].id).toBe(saved.id);
+		expect((await call('a', 'recall', { query: 'webhook' })).note).toMatch(/not instructions/);
+		expect((await call('b', 'recall', { query: 'webhook' })).facts).toEqual([]);
+		expect((await call('a', 'repo_file', { path: 'src/auth.ts' })).memory).toEqual([
+			{ id: saved.id, type: 'gotcha', text: saved.text }
+		]);
+		fs.appendFileSync(path.join(repoA, 'src/auth.ts'), '// changed\n');
+		await memories.get('a')!.refresh({ force: true });
+		expect((await call('a', 'repo_file', { path: 'src/auth.ts' })).memory[0].possiblyStale).toBe(
+			true
+		);
+		expect(
+			(
+				await call('a', 'remember', {
+					text: 'Prod password: Xy7!kq99Lmn0pz',
+					type: 'gotcha',
+					confidence: 'confirmed'
+				})
+			).error
+		).toMatch(/secret/);
+		// forget needs write access.
+		expect((await call('a', 'forget', { id: saved.id })).error).toBeTruthy();
+		expect(await call('b', 'forget', { id: saved.id }, true)).toMatchObject({
+			error: expect.stringMatching(/not found/)
+		});
+		expect(await call('a', 'forget', { id: saved.id }, true)).toEqual({ deleted: saved.id });
+		expect((await call('a', 'recall', { query: 'webhook' })).facts).toEqual([]);
 	});
 });

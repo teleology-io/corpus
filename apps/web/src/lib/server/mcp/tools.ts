@@ -1,4 +1,5 @@
-// What Workbench agents can do in Corpus. Nothing here deletes, shares, invites or pushes.
+// What Workbench agents can do in Corpus. Nothing here shares, invites or pushes, and nothing deletes
+// the human's data (forget removes only a project-memory fact).
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '@corpus/db';
@@ -16,6 +17,7 @@ import { createNote, requireNote, searchNotes } from '../notes.js';
 import { createTask, listTasks, taskInput, updateTask } from '../planner.js';
 import { agentForToken, knownProjects, spawnThread } from '../wrx/index.js';
 import { noteDocument } from './note-doc.js';
+import { memory } from './memory-tools.js';
 import { repo } from './repo-tools.js';
 import { tool as define, type Tool } from './protocol.js';
 
@@ -256,4 +258,6 @@ const conductor: Tool<AgentCtx>[] = [
 ];
 
 export const toolsFor = (email: string) =>
-	conductorAllowed(email) ? [...base, ...repo, ...conductor] : [...base, ...repo];
+	conductorAllowed(email)
+		? [...base, ...repo, ...memory, ...conductor]
+		: [...base, ...repo, ...memory];

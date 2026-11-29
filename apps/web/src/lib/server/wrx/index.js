@@ -585,6 +585,8 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				return json(200, await engine.diff(url.searchParams.get('workspaceId')));
 			if (route === 'commit-context')
 				return json(200, await engine.commitContext(url.searchParams.get('workspaceId')));
+			if (route === 'memory')
+				return json(200, engine.memoryList(url.searchParams.get('workspaceId')));
 			if (route === 'run-tasks')
 				return json(200, engine.runTasks(url.searchParams.get('workspaceId')));
 			if (route === 'run-log') return json(200, engine.runLog(url.searchParams.get('runId')));
@@ -651,6 +653,9 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				break;
 			case 'project-delete':
 				result = await engine.deleteProject(body.projectId);
+				break;
+			case 'memory':
+				result = engine.memoryAction(body.workspaceId, body.action, body.factId, body.value);
 				break;
 			case 'chat-delete':
 				result = engine.deleteChat(body.chatId);
@@ -803,6 +808,21 @@ export function agentForToken(token) {
  */
 export function threadMemory(userId, chat) {
 	return host(userId).engine.memory(chat.workspaceId);
+}
+
+/**
+ * The project memory of a thread's own workspace, with lookups of current file hashes from its
+ * repo index. Every call is scoped to that workspace: its own facts plus the project-wide ones.
+ */
+export async function threadFacts(userId, chat) {
+	const { engine, store } = host(userId);
+	const w = store.get('workspaces', chat.workspaceId);
+	const index = await engine.memory(w.id);
+	return {
+		facts: engine.projectMemory(w.projectId),
+		workspaceId: w.id,
+		hashOf: (rel) => index.hashOf(rel)
+	};
 }
 
 /** Projects an agent can start a thread in, with their workspaces. */

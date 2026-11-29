@@ -1,6 +1,7 @@
 // Repo index tools: search, map and follow imports in the thread's own workspace (wrx/memory.js).
 import { z } from 'zod';
 import { threadMemory } from '../wrx/index.js';
+import { factsOf } from './memory-tools.js';
 import { tool as define, type Tool } from './protocol.js';
 import type { AgentCtx } from './tools.js';
 
@@ -93,11 +94,13 @@ export const repo: Tool<AgentCtx>[] = [
 	tool({
 		name: 'repo_file',
 		description:
-			"One file in this thread's workspace index: what it is for, its symbols, what it imports (resolved files and packages) and which files import it. Import edges are best-effort.",
+			"One file in this thread's workspace index: what it is for, its symbols, what it imports (resolved files and packages), which files import it, and project-memory facts linked to it. Import edges are best-effort.",
 		write: false,
 		input: z.object({ path: repoPath }),
 		run: async (ctx, i) => {
 			const { f } = await indexedFile(ctx, i.path);
+			const { facts, workspaceId, hashOf } = await factsOf(ctx);
+			const linked = facts.forFile(workspaceId, f.path, hashOf);
 			return {
 				path: f.path,
 				lang: f.lang,
@@ -109,7 +112,17 @@ export const repo: Tool<AgentCtx>[] = [
 				symbols: f.symbols,
 				dependsOn: f.dependsOn.map((d) => d.path),
 				usedBy: f.usedBy.map((d) => d.path),
-				external: f.external
+				external: f.external,
+				...(linked.length
+					? {
+							memory: linked.map(({ id, type, text, possiblyStale }) => ({
+								id,
+								type,
+								text,
+								...(possiblyStale ? { possiblyStale: true } : {})
+							}))
+						}
+					: {})
 			};
 		}
 	}),

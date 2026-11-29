@@ -4224,3 +4224,48 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 	font-weight: 400;
 	color: var(--muted);
 }
+
+.wrx .memory-dialog {
+	width: min(680px, 90vw);
+}
+.wrx .memory-list {
+	display: grid;
+	gap: 8px;
+	max-height: 60vh;
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+.wrx .memory-fact {
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+}
+.wrx .memory-fact.replaced {
+	opacity: 0.6;
+}
+.wrx .memory-fact p {
+	margin: 4px 0;
+	overflow-wrap: anywhere;
+}
+.wrx .memory-meta,
+.wrx .memory-flags,
+.wrx .memory-empty {
+	color: var(--muted);
+	font-size: 11px;
+}
+.wrx .memory-files {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	font-size: 11px;
+}
+.wrx .memory-actions {
+	display: flex;
+	gap: 12px;
+	margin-top: 6px;
+}
+.wrx .memory-actions .memory-delete {
+	color: var(--error);
+}

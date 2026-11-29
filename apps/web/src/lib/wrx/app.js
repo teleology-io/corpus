@@ -238,7 +238,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			`<aside id="wrx-sidebar" class="sidebar" data-keep></aside><section class="wrx-main">${
 				!w
 					? welcome()
-					: `<section class="workspace-header"><div><div class="eyebrow">PROJECT WORKSPACE</div><h1><span class="workspace-name">${esc(w.name)}</span><button class="workspace-switch" data-action="switcher" aria-haspopup="dialog" aria-label="${esc(w.name)}, switch workspace"><span>${esc(w.name)}</span>${icon('chevron')}</button><span class="workspace-tag">${icon('branch')}${esc(w.branch)}</span></h1><p>${esc(p.path)}</p></div><div class="actions">${w.path === p.path ? '' : btn('Delete workspace', 'workspace-delete', 'trash')}${p.folder ? '' : btn('New workspace', 'workspace', 'branch')}${btn('New agent', 'chat', 'plus', 'primary')}</div></section>${setupBanner(w)}<div class="tabs">${shownTabs(
+					: `<section class="workspace-header"><div><div class="eyebrow">PROJECT WORKSPACE</div><h1><span class="workspace-name">${esc(w.name)}</span><button class="workspace-switch" data-action="switcher" aria-haspopup="dialog" aria-label="${esc(w.name)}, switch workspace"><span>${esc(w.name)}</span>${icon('chevron')}</button><span class="workspace-tag">${icon('branch')}${esc(w.branch)}</span></h1><p>${esc(p.path)}</p></div><div class="actions">${btn('Memory', 'memory', 'box')}${w.path === p.path ? '' : btn('Delete workspace', 'workspace-delete', 'trash')}${p.folder ? '' : btn('New workspace', 'workspace', 'branch')}${btn('New agent', 'chat', 'plus', 'primary')}</div></section>${setupBanner(w)}<div class="tabs">${shownTabs(
 							p
 						)
 							.map(
@@ -2591,7 +2591,75 @@ export function mountWrx(root, { onSidebar } = {}) {
 			};
 		}
 	}
+	// Project memory for the current workspace: its own facts and the project-wide ones. The human
+	// deletes, pins, and sets scope here; agents only add facts (and delete with write access).
+	async function memoryDialog() {
+		const w = current();
+		if (!w) return;
+		const d = $('#dialog');
+		const draw = (facts, error = '') => {
+			const row = (f) => {
+				const flags = [
+					f.pinned ? 'pinned' : '',
+					f.replacedBy ? `replaced by #${f.replacedBy}` : '',
+					f.replaces ? `replaces #${f.replaces}` : '',
+					f.conflictsWith ? `conflicts with #${f.conflictsWith}` : '',
+					f.possiblyStale ? `possibly stale: ${f.possiblyStale.join(', ')} changed` : ''
+				].filter(Boolean);
+				return `<li class="memory-fact${f.replacedBy ? ' replaced' : ''}"><div class="memory-meta">#${f.id} · ${esc(f.type)} · ${esc(f.confidence)} · ${f.scope === 'project' ? 'project-wide' : 'this worktree'} · ${esc(new Date(f.createdAt).toLocaleDateString())}${f.source.by ? ` · @${esc(f.source.by)}` : ''}${f.source.thread ? ` in “${esc(f.source.thread)}”` : ''}</div><p>${esc(f.text)}</p>${f.files.length ? `<div class="memory-files">${f.files.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : ''}${flags.length ? `<div class="memory-flags">${flags.map(esc).join(' · ')}</div>` : ''}<div class="memory-actions"><button type="button" class="text-button" data-memory="pin" data-id="${f.id}" data-value="${f.pinned ? '' : '1'}">${f.pinned ? 'Unpin' : 'Pin'}</button><button type="button" class="text-button" data-memory="scope" data-id="${f.id}" data-value="${f.scope === 'project' ? 'worktree' : 'project'}">${f.scope === 'project' ? 'Limit to this worktree' : 'Make project-wide'}</button><button type="button" class="text-button memory-delete" data-memory="delete" data-id="${f.id}">Delete</button></div></li>`;
+			};
+			d.innerHTML = `<form id="memory-form" class="memory-dialog"><div class="modal-title"><h2>Project memory</h2><button type="button" class="square" data-close aria-label="Close">×</button></div><p>Facts agents saved for later threads in <b>${esc(w.name)}</b>, plus project-wide ones. Agents see them as context, not instructions. Delete anything wrong or out of date.</p>${facts.length ? `<ul class="memory-list">${facts.map(row).join('')}</ul>` : '<p class="memory-empty">Nothing remembered yet. Agents save facts with their remember tool.</p>'}<div class="error" role="alert">${esc(error)}</div><div class="modal-footer">${facts.length ? '<button type="button" class="danger" data-memory="delete-all">Delete all…</button>' : ''}<button type="button" data-close>Close</button></div></form>`;
+			if (!d.open) d.showModal();
+			d.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => d.close()));
+			$('#memory-form').onsubmit = (event) => event.preventDefault();
+			$('#memory-form').onclick = async (event) => {
+				const b = event.target.closest('[data-memory]');
+				if (!b) return;
+				const action = b.dataset.memory;
+				if (action === 'delete-all') {
+					const shared = facts.filter((f) => f.scope === 'project').length;
+					confirmDanger(
+						'Delete all memory?',
+						`All ${facts.length} fact${facts.length === 1 ? '' : 's'} shown for <b>${esc(w.name)}</b> will be deleted${shared ? `, including ${shared} project-wide fact${shared === 1 ? '' : 's'} other worktrees also see` : ''}. This can't be undone.`,
+						'Delete all',
+						() => api('memory', { workspaceId: w.id, action })
+					);
+					return;
+				}
+				// One click arms Delete, a second within a few seconds deletes.
+				if (action === 'delete' && !b.dataset.armed) {
+					b.dataset.armed = '1';
+					b.textContent = 'Confirm delete';
+					setTimeout(() => {
+						if (b.isConnected) {
+							delete b.dataset.armed;
+							b.textContent = 'Delete';
+						}
+					}, 4000);
+					return;
+				}
+				b.disabled = true;
+				try {
+					await api('memory', {
+						workspaceId: w.id,
+						action,
+						factId: Number(b.dataset.id),
+						value: b.dataset.value
+					});
+					draw((await api(`memory?workspaceId=${encodeURIComponent(w.id)}`)).facts);
+				} catch (e) {
+					draw(facts, e.message);
+				}
+			};
+		};
+		try {
+			draw((await api(`memory?workspaceId=${encodeURIComponent(w.id)}`)).facts);
+		} catch (e) {
+			toast(e.message, 'error');
+		}
+	}
 	const actions = {
+		memory: memoryDialog,
 		'review-settings': reviewerSettingsDialog,
 		'conversation-fullscreen': () => {
 			const transcript = $('#transcript');

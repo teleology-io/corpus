@@ -750,6 +750,11 @@ export class RepoMemory {
 			.map((r) => r.spec);
 		return { dependsOn: imports, usedBy: importedBy, external };
 	}
+	/** A file's content hash, null when too large to hash, undefined when not indexed. */
+	hashOf(rel) {
+		const r = this.db.prepare('SELECT hash FROM files WHERE path = ?').get(rel);
+		return r ? r.hash : undefined;
+	}
 	/** Records a one-line summary for a file's current content. `by` names the writer. */
 	setSummary(rel, summary, by) {
 		const text = String(summary || '')

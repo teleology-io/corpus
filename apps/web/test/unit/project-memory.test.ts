@@ -208,6 +208,7 @@ describe('project memory in the engine', () => {
 			const prompt = (on: boolean) =>
 				engine.prompt({ ...chat, memory: on }, member, { by: 'you' }, w, null);
 			expect(prompt(true)).toContain(`#${f.id} gotcha`);
+			expect((member as { memoryInjected?: number[] }).memoryInjected).toEqual([f.id]);
 			expect(prompt(false)).not.toContain('Project memory');
 			const file = engine.projectMemoryFile(project.id);
 			engine.forgetWorkspaces(new Set([w.id]));

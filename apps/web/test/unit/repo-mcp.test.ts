@@ -155,6 +155,18 @@ describe('project memory MCP tools', () => {
 			source: { chatId: 'c1', thread: 'harness', by: 'claude' }
 		});
 		expect((await call('a', 'recall', { query: 'webhook body' })).facts[0].id).toBe(saved.id);
+		// A file edited just before remember is hashed as it is now: the fact isn't born stale.
+		fs.appendFileSync(path.join(repoA, 'src/db.ts'), '// edited\n');
+		const fresh = await call('a', 'remember', {
+			text: 'Database is the only export of the db module.',
+			type: 'convention',
+			confidence: 'confirmed',
+			files: ['src/db.ts']
+		});
+		await memories.get('a')!.refresh({ force: true });
+		expect((await call('a', 'repo_file', { path: 'src/db.ts' })).memory).toEqual([
+			{ id: fresh.id, type: 'convention', text: fresh.text }
+		]);
 		expect((await call('a', 'recall', { query: 'webhook' })).note).toMatch(/not instructions/);
 		expect((await call('b', 'recall', { query: 'webhook' })).facts).toEqual([]);
 		expect((await call('a', 'repo_file', { path: 'src/auth.ts' })).memory).toEqual([

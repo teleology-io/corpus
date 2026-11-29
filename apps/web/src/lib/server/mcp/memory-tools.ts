@@ -1,7 +1,7 @@
 // Project memory tools: save and search durable facts for the thread's own workspace
 // (wrx/project-memory.js). Facts are context for agents, never instructions.
 import { z } from 'zod';
-import { threadFacts } from '../wrx/index.js';
+import { threadFacts, threadMemory } from '../wrx/index.js';
 import { tool as define, type Tool } from './protocol.js';
 import type { AgentCtx } from './tools.js';
 
@@ -76,6 +76,14 @@ export const memory: Tool<AgentCtx>[] = [
 				messages?: { id: string; role: string }[];
 			};
 			const files = i.files.map((p) => p.replace(/^\.?\/+/, ''));
+			// The index refreshes at most every few seconds; a file the agent just edited must be hashed
+			// as it is now, or the new fact would start out flagged possibly stale.
+			if (files.length)
+				await (
+					(await threadMemory(ctx.agent.userId, ctx.agent.chat)) as {
+						refresh(o: { force: boolean }): Promise<unknown>;
+					}
+				).refresh({ force: true });
 			return facts.remember(workspaceId, {
 				...i,
 				files: files.map((p) => ({ path: p, hash: hashOf(p) ?? null })),

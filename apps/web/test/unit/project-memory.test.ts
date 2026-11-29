@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Engine, Store } from '../../src/lib/server/wrx/core.js';
-import { factLine, ProjectMemory, secretIn } from '../../src/lib/server/wrx/project-memory.js';
+import {
+	estimateTokens,
+	factLine,
+	ProjectMemory,
+	secretIn
+} from '../../src/lib/server/wrx/project-memory.js';
 
 let dir: string;
 let mem: ProjectMemory;
@@ -108,7 +113,7 @@ describe('project memory', () => {
 			told.id
 		]);
 		const tight = mem.brief('wa', 'repo index refresh', {
-			maxChars: factLine(mem.get('wa', pinned.id)).length + 1
+			maxTokens: estimateTokens(factLine(mem.get('wa', pinned.id))) + 1
 		});
 		expect(tight.map((f) => f.id)).toEqual([pinned.id]);
 		expect(mem.brief('wb', 'repo index')).toEqual([]);
@@ -125,6 +130,39 @@ describe('project memory', () => {
 		expect(mem.list('wa')).toEqual([]);
 		expect(mem.recall('wa', 'state streams')).toEqual([]);
 		expect(a.id).toBeLessThan(shared.id);
+	});
+	it("doesn't let one worktree's replacement hide a project-wide fact from another", () => {
+		const shared = mem.remember('wa', fact({ text: 'Deploys go through the staging branch.' }));
+		mem.setScope('wa', shared.id, true);
+		const local = mem.remember(
+			'wa',
+			fact({ text: 'Deploys on this branch go straight to prod.', replaces: shared.id })
+		);
+		expect(mem.recall('wa', 'deploys').map((f) => f.id)).toEqual([local.id]);
+		expect(mem.recall('wb', 'deploys').map((f) => f.id)).toEqual([shared.id]);
+		expect(mem.list('wb')[0]).not.toHaveProperty('replacedBy');
+		expect(mem.brief('wb', 'deploys').map((f) => f.id)).toEqual([shared.id]);
+	});
+	it('orders pinned facts by relevance and keeps agents off project-wide deletes', () => {
+		const a = mem.remember('wa', fact({ text: 'Calendar colours default to blue.' }));
+		const b = mem.remember('wa', fact({ text: 'The repo index lives in SQLite.' }));
+		mem.setPinned('wa', a.id, true);
+		mem.setPinned('wa', b.id, true);
+		expect(mem.brief('wa', 'repo index').map((f) => f.id)).toEqual([b.id, a.id]);
+		mem.setScope('wa', a.id, true);
+		expect(() => mem.delete('wa', a.id, { ownOnly: true })).toThrow(/only the human/);
+		expect(mem.delete('wa', b.id, { ownOnly: true })).toEqual({ deleted: b.id });
+		expect(mem.delete('wa', a.id)).toEqual({ deleted: a.id });
+	});
+	it('links only stated instructions to the human message', () => {
+		const told = mem.remember('wa', fact({ confidence: 'instruction', sourceMessage: 'm1' }));
+		const found = mem.remember('wa', fact({ sourceMessage: 'm1' }));
+		expect(told.source.promptedBy).toBe('m1');
+		expect(found.source).not.toHaveProperty('promptedBy');
+		expect(() =>
+			mem.remember('wa', fact({ files: [{ path: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' }] }))
+		).toThrow(/secret/);
+		expect(estimateTokens('日本語')).toBe(3);
 	});
 	it('survives reopening', () => {
 		mem.remember('wa', fact());

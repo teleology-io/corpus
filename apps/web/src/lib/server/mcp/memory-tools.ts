@@ -19,7 +19,7 @@ export interface Fact {
 	replacedBy?: number;
 	conflictsWith?: number;
 	pinned: boolean;
-	source: { chatId: string | null; thread: string | null; by: string | null };
+	source: { chatId: string | null; thread: string | null; by: string | null; promptedBy?: string };
 	createdAt: string;
 }
 type HashOf = (rel: string) => string | null | undefined;
@@ -32,7 +32,7 @@ export interface Facts {
 		opts: { limit: number; includeReplaced: boolean; hashOf: HashOf }
 	): Fact[];
 	forFile(workspaceId: string, rel: string, hashOf: HashOf): Fact[];
-	delete(workspaceId: string, id: number): { deleted: number };
+	delete(workspaceId: string, id: number, opts: { ownOnly: boolean }): { deleted: number };
 }
 export const factsOf = (ctx: AgentCtx) =>
 	threadFacts(ctx.agent.userId, ctx.agent.chat) as Promise<{
@@ -58,7 +58,7 @@ export const memory: Tool<AgentCtx>[] = [
 			confidence: z
 				.enum(['instruction', 'confirmed', 'inferred'])
 				.describe(
-					'instruction: the human stated it; confirmed: you verified it in the code or by running it; inferred: likely but unverified'
+					"instruction: the human stated it in this thread (the fact is linked to the human's latest message); confirmed: you verified it in the code or by running it; inferred: likely but unverified"
 				),
 			files: z
 				.array(z.string().trim().min(1).max(4096))
@@ -110,12 +110,12 @@ export const memory: Tool<AgentCtx>[] = [
 	tool({
 		name: 'forget',
 		description:
-			'Delete a fact from project memory, only when the human asks or the fact is plainly wrong. To update a fact, remember the new one with `replaces` instead, so the history stays.',
+			"Permanently delete one of this worktree's facts, only when the human asks or the fact is plainly wrong. Project-wide facts can't be deleted here; only the human can, from Workbench. To update a fact, remember the new one with `replaces` instead, so the history stays.",
 		write: true,
 		input: z.object({ id: z.number().int().positive() }),
 		run: async (ctx, i) => {
 			const { facts, workspaceId } = await factsOf(ctx);
-			return facts.delete(workspaceId, i.id);
+			return facts.delete(workspaceId, i.id, { ownOnly: true });
 		}
 	})
 ];

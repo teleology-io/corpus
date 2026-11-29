@@ -57,6 +57,23 @@ const ftsTerms = (text, max = 24) =>
 		.map((w) => `"${w.replace(/"/g, '')}"*`)
 		.join(' OR ');
 
+// SQL for facts (alias f) a workspace can see, and ones not replaced by a fact it can see: a worktree's
+// own replacement must not hide a project-wide fact from other worktrees. Each takes the workspace id.
+const VISIBLE = '(f.workspace_id = ? OR f.workspace_id IS NULL)';
+const UNREPLACED =
+	'NOT EXISTS (SELECT 1 FROM facts n WHERE n.supersedes = f.id AND (n.workspace_id = ? OR n.workspace_id IS NULL))';
+
+/**
+ * A deliberately high token estimate, for budgets: about 3 ASCII characters per token, and one per
+ * other character (CJK and symbols often cost that much). Real counts vary by model and tokenizer.
+ */
+export const estimateTokens = (text) => {
+	const s = String(text || '');
+	let ascii = 0;
+	for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) < 128) ascii++;
+	return Math.ceil(ascii / 3) + (s.length - ascii);
+};
+
 export class ProjectMemory {
 	/** @param {string} file the SQLite file */
 	constructor(file) {
@@ -139,14 +156,15 @@ export class ProjectMemory {
 			throw new Error(`type is one of ${FACT_TYPES.join(', ')}`);
 		if (!CONFIDENCE.includes(input.confidence))
 			throw new Error(`confidence is one of ${CONFIDENCE.join(', ')}`);
-		if (secretIn(text))
-			throw new Error(
-				'This looks like it contains a secret (a key, token, password or credentialed URL). Memory never stores secrets: describe where the secret lives instead.'
-			);
 		const files = (input.files || []).slice(0, MAX_FILES).map((f) => ({
 			path: String(f.path).replace(/^\.?\/+/, ''),
 			hash: f.hash ?? null
 		}));
+		// Best effort: it misses some secrets and flags some harmless strings.
+		if ([text, ...files.map((f) => f.path)].some(secretIn))
+			throw new Error(
+				"This looks like it contains a secret (a key, token, password or credentialed URL), so it wasn't saved. Describe where the secret lives instead of its value. If it is a false alarm, rephrase without the token-like string."
+			);
 		if (input.replaces != null) this.visible(workspaceId, input.replaces);
 		if (input.conflictsWith != null) this.visible(workspaceId, input.conflictsWith);
 		const saved = this.tx(() => {
@@ -166,7 +184,8 @@ export class ProjectMemory {
 					input.conflictsWith ?? null,
 					input.sourceChat ?? null,
 					input.sourceTitle ? String(input.sourceTitle).slice(0, 200) : null,
-					input.sourceMessage ?? null,
+					// The human message a stated instruction came from; other facts rest on the agent's own work.
+					input.confidence === 'instruction' ? (input.sourceMessage ?? null) : null,
 					input.by ? String(input.by).slice(0, 100) : null,
 					Date.now()
 				).id;
@@ -178,10 +197,10 @@ export class ProjectMemory {
 		return this.get(workspaceId, saved);
 	}
 	get(workspaceId, id, hashOf) {
-		return this.row(this.visible(workspaceId, id), hashOf);
+		return this.row(this.visible(workspaceId, id), workspaceId, hashOf);
 	}
 	// `hashOf(path)` gives a file's current hash in this workspace (undefined when unknown).
-	row(r, hashOf) {
+	row(r, workspaceId, hashOf) {
 		const files = json(r.files);
 		const changed = hashOf
 			? files.filter((f) => {
@@ -190,8 +209,10 @@ export class ProjectMemory {
 				})
 			: [];
 		const replacedBy = this.db
-			.prepare('SELECT id FROM facts WHERE supersedes = ? ORDER BY id DESC LIMIT 1')
-			.get(r.id)?.id;
+			.prepare(
+				'SELECT id FROM facts WHERE supersedes = ? AND (workspace_id = ? OR workspace_id IS NULL) ORDER BY id DESC LIMIT 1'
+			)
+			.get(r.id, String(workspaceId))?.id;
 		return {
 			id: r.id,
 			type: r.type,
@@ -204,7 +225,12 @@ export class ProjectMemory {
 			...(replacedBy ? { replacedBy } : {}),
 			...(r.conflicts_with ? { conflictsWith: r.conflicts_with } : {}),
 			pinned: !!r.pinned,
-			source: { chatId: r.source_chat, thread: r.source_title, by: r.created_by },
+			source: {
+				chatId: r.source_chat,
+				thread: r.source_title,
+				by: r.created_by,
+				...(r.source_message ? { promptedBy: r.source_message } : {})
+			},
 			createdAt: new Date(r.created_at).toISOString()
 		};
 	}
@@ -215,29 +241,27 @@ export class ProjectMemory {
 			? this.db
 					.prepare(
 						`SELECT f.* FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid
-						 WHERE facts_fts MATCH ? AND (f.workspace_id = ? OR f.workspace_id IS NULL)
-						   AND (? OR NOT EXISTS (SELECT 1 FROM facts n WHERE n.supersedes = f.id))
+						 WHERE facts_fts MATCH ? AND ${VISIBLE} AND (? OR ${UNREPLACED})
 						 ORDER BY f.pinned DESC, bm25(facts_fts) LIMIT ?`
 					)
-					.all(terms, String(workspaceId), includeReplaced ? 1 : 0, limit)
+					.all(terms, String(workspaceId), includeReplaced ? 1 : 0, String(workspaceId), limit)
 			: [];
 		if (rows.length)
 			this.db
 				.prepare(`UPDATE facts SET used_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`)
 				.run(Date.now(), ...rows.map((r) => r.id));
-		return rows.map((r) => this.row(r, hashOf));
+		return rows.map((r) => this.row(r, workspaceId, hashOf));
 	}
 	/** Current facts linked to a file. */
 	forFile(workspaceId, rel, hashOf) {
 		return this.db
 			.prepare(
 				`SELECT f.* FROM facts f, json_each(f.files) j
-				 WHERE json_extract(j.value, '$.path') = ? AND (f.workspace_id = ? OR f.workspace_id IS NULL)
-				   AND NOT EXISTS (SELECT 1 FROM facts n WHERE n.supersedes = f.id)
+				 WHERE json_extract(j.value, '$.path') = ? AND ${VISIBLE} AND ${UNREPLACED}
 				 ORDER BY f.pinned DESC, f.id DESC LIMIT 20`
 			)
-			.all(rel, String(workspaceId))
-			.map((r) => this.row(r, hashOf));
+			.all(rel, String(workspaceId), String(workspaceId))
+			.map((r) => this.row(r, workspaceId, hashOf));
 	}
 	/** Everything a workspace can see, newest first, replaced facts included. */
 	list(workspaceId, hashOf) {
@@ -246,10 +270,15 @@ export class ProjectMemory {
 				'SELECT * FROM facts WHERE workspace_id = ? OR workspace_id IS NULL ORDER BY pinned DESC, id DESC'
 			)
 			.all(String(workspaceId))
-			.map((r) => this.row(r, hashOf));
+			.map((r) => this.row(r, workspaceId, hashOf));
 	}
-	delete(workspaceId, id) {
+	/** Deletes a fact the workspace can see. `ownOnly` (agents) refuses project-wide facts. */
+	delete(workspaceId, id, { ownOnly = false } = {}) {
 		const r = this.visible(workspaceId, id);
+		if (ownOnly && r.workspace_id === null)
+			throw new Error(
+				`#${r.id} is project-wide; only the human can delete it (Memory in the workspace header)`
+			);
 		this.tx(() => {
 			this.db.prepare('DELETE FROM facts_fts WHERE rowid = ?').run(r.id);
 			this.db.prepare('DELETE FROM facts WHERE id = ?').run(r.id);
@@ -297,39 +326,43 @@ export class ProjectMemory {
 		return this.get(workspaceId, r.id);
 	}
 	/**
-	 * The facts for a first prompt, within `maxChars`: pinned ones, then those matching `query`, then
-	 * the human's instructions. Replaced facts are left out. Returns [] when nothing fits.
+	 * The facts for a first prompt, within `maxTokens` (estimated): pinned ones, then those matching
+	 * `query`, then the human's instructions; within each group the best match first. Replaced facts
+	 * are left out. Returns [] when nothing fits.
 	 */
-	brief(workspaceId, query, { maxChars = 1800, hashOf } = {}) {
-		const current = `(workspace_id = ? OR workspace_id IS NULL)
-			AND NOT EXISTS (SELECT 1 FROM facts n WHERE n.supersedes = f.id)`;
+	brief(workspaceId, query, { maxTokens = 450, hashOf } = {}) {
 		const wid = String(workspaceId);
-		const pinned = this.db
-			.prepare(`SELECT f.* FROM facts f WHERE f.pinned = 1 AND ${current} ORDER BY f.id DESC`)
-			.all(wid);
+		const current = `${VISIBLE} AND ${UNREPLACED}`;
 		const terms = ftsTerms(query);
 		const matching = terms
 			? this.db
 					.prepare(
 						`SELECT f.* FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid
-						 WHERE facts_fts MATCH ? AND ${current} ORDER BY bm25(facts_fts) LIMIT 20`
+						 WHERE facts_fts MATCH ? AND ${current} ORDER BY bm25(facts_fts) LIMIT 50`
 					)
-					.all(terms, wid)
+					.all(terms, wid, wid)
 			: [];
-		const instructions = this.db
-			.prepare(
-				`SELECT f.* FROM facts f WHERE f.confidence = 'instruction' AND ${current} ORDER BY f.id DESC LIMIT 20`
-			)
-			.all(wid);
+		const rank = new Map(matching.map((r, i) => [r.id, i]));
+		const byRelevance = (a, b) =>
+			(rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || b.id - a.id;
+		const group = (where) =>
+			this.db
+				.prepare(`SELECT f.* FROM facts f WHERE ${where} AND ${current} LIMIT 100`)
+				.all(wid, wid)
+				.sort(byRelevance);
 		const out = [];
 		const seen = new Set();
 		let used = 0;
-		for (const r of [...pinned, ...matching, ...instructions]) {
+		for (const r of [
+			...group('f.pinned = 1'),
+			...matching,
+			...group("f.confidence = 'instruction'")
+		]) {
 			if (seen.has(r.id)) continue;
 			seen.add(r.id);
-			const fact = this.row(r, hashOf);
-			const size = factLine(fact).length + 1;
-			if (used + size > maxChars) continue;
+			const fact = this.row(r, wid, hashOf);
+			const size = estimateTokens(factLine(fact)) + 1;
+			if (used + size > maxTokens) continue;
 			used += size;
 			out.push(fact);
 		}

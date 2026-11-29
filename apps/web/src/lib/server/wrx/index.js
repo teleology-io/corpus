@@ -797,6 +797,14 @@ export function agentForToken(token) {
 	return null;
 }
 
+/**
+ * The repo index of a thread's own workspace, refreshed against its working tree. Agents only ever
+ * reach the workspace of the thread their token belongs to.
+ */
+export function threadMemory(userId, chat) {
+	return host(userId).engine.memory(chat.workspaceId);
+}
+
 /** Projects an agent can start a thread in, with their workspaces. */
 export function knownProjects(userId) {
 	const { projects, workspaces } = host(userId).store.state;

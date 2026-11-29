@@ -25,6 +25,7 @@ import {
 	writeEnvFile
 } from './provision.js';
 import { discoverCommands } from './discover.js';
+import { RepoMemory } from './memory.js';
 import {
 	commandLine,
 	customTask,
@@ -573,6 +574,8 @@ export class Engine {
 		this.mcpTokens = new Map();
 		this.mcpUrl = null;
 		this.queue = [];
+		// Repo memory index per workspace (see memory.js), opened on first use.
+		this.memories = new Map();
 	}
 	// Agent runs call this for every output line. Coalesce into one disk write + one client
 	// notification per CHANGE_FLUSH_MS so a streaming run doesn't block the event loop with
@@ -985,6 +988,7 @@ export class Engine {
 			if (ids.has(r.workspaceId)) fs.rmSync(this.runLogFile(r.id), { force: true });
 		state.commandRuns = state.commandRuns.filter((r) => !ids.has(r.workspaceId));
 		state.workspaces = state.workspaces.filter((w) => !ids.has(w.id));
+		for (const wid of ids) this.dropMemory(wid);
 	}
 	async deleteWorkspace(workspaceId) {
 		const w = this.store.get('workspaces', workspaceId);
@@ -1608,6 +1612,9 @@ export class Engine {
 			first
 				? "How this thread works:\n- Write like a teammate in Slack: concise, direct, Markdown allowed.\n- @mention a teammate's handle when you need them to act or answer. Every agent you mention starts after your reply; several mentioned agents may work at the same time. Do not mention anyone just to acknowledge or thank them.\n- Use @all only when every agent truly needs to respond.\n- Address the human as @you, and ask @you when a decision needs a human.\n- Other agents may be working in parallel with you; you only see their replies once they finish. Read-only agents run concurrently; agents that edit files take turns in the workspace. Never claim work you have not done."
 				: '',
+			first && this.mcpUrl && chat.corpusTools !== false
+				? "Optional repo index: the Corpus MCP server indexes this workspace. repo_map gives a directory overview with one-line descriptions, repo_search finds files by symbol, path or description, repo_file shows a file's symbols, imports and importers, and repo_deps follows imports. It can be faster for orienting; your usual search and read tools work as well, so use whichever fits, and verify details in the code. If you read a file whose description is missing or stale, you may record one line with repo_describe."
+				: '',
 			first && chat.summary
 				? `Summary of the thread so far (older messages are not shown; ask @you if a detail you need is missing):\n${chat.summary}`
 				: '',
@@ -2051,6 +2058,35 @@ export class Engine {
 			timer.unref();
 		}
 		this.changed();
+	}
+	memoryFile(workspaceId) {
+		return path.join(
+			this.store.directory,
+			'memory',
+			`${String(workspaceId).replace(/[^\w-]/g, '_')}.db`
+		);
+	}
+	// The workspace's repo memory, refreshed against its working tree. Each workspace (and so each
+	// worktree/branch) has its own file; nothing reads across them.
+	async memory(workspaceId, { refresh = true } = {}) {
+		const w = this.store.get('workspaces', workspaceId);
+		let m = this.memories.get(workspaceId);
+		if (m && m.root !== w.path) {
+			m.close();
+			m = null;
+		}
+		if (!m) {
+			m = new RepoMemory(this.memoryFile(workspaceId), w.path);
+			this.memories.set(workspaceId, m);
+		}
+		if (refresh) await m.refresh();
+		return m;
+	}
+	dropMemory(workspaceId) {
+		this.memories.get(workspaceId)?.close();
+		this.memories.delete(workspaceId);
+		const file = this.memoryFile(workspaceId);
+		for (const f of [file, `${file}-wal`, `${file}-shm`]) fs.rmSync(f, { force: true });
 	}
 	// A token for one agent process. It names the agent, not its permissions: those are read from the
 	// thread on every call, so a change in the agent's dialog applies to a token already handed out.

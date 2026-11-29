@@ -16,6 +16,7 @@ import { createNote, requireNote, searchNotes } from '../notes.js';
 import { createTask, listTasks, taskInput, updateTask } from '../planner.js';
 import { agentForToken, knownProjects, spawnThread } from '../wrx/index.js';
 import { noteDocument } from './note-doc.js';
+import { repo } from './repo-tools.js';
 import { tool as define, type Tool } from './protocol.js';
 
 export interface AgentCtx extends Ctx {
@@ -255,4 +256,4 @@ const conductor: Tool<AgentCtx>[] = [
 ];
 
 export const toolsFor = (email: string) =>
-	conductorAllowed(email) ? [...base, ...conductor] : base;
+	conductorAllowed(email) ? [...base, ...repo, ...conductor] : [...base, ...repo];

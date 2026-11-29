@@ -4225,8 +4225,15 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 	color: var(--muted);
 }
 
+/* The shared #dialog is 510px; the memory list needs more. Widen the dialog, not the form inside it. */
+.wrx dialog:has(.memory-dialog) {
+	width: min(680px, 95vw);
+}
 .wrx .memory-dialog {
-	width: min(680px, 90vw);
+	overflow-x: hidden;
+}
+.wrx .memory-fact {
+	min-width: 0;
 }
 .wrx .memory-list {
 	display: grid;

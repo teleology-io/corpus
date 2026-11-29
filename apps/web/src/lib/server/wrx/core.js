@@ -45,6 +45,10 @@ const RUN_LOG_LIMIT = 16 * 1024 * 1024;
 const RUN_LOG_TAIL = 256 * 1024;
 const RUNS_KEPT_PER_WORKSPACE = 20;
 const PROMPT_COMMANDS = 30;
+const REPO_INDEX_HINT =
+	"Optional repo index: the Corpus MCP server indexes this workspace. repo_map gives a directory overview with one-line descriptions, repo_search finds files by symbol, path or description, repo_file shows a file's symbols, imports and importers, and repo_deps follows imports. It can be faster for orienting; your usual search and read tools work as well, so use whichever fits, and verify details in the code. If you read a file whose description is missing or stale, you may record one line with repo_describe.";
+const MEMORY_HINT =
+	"Project memory: recall searches facts saved in earlier threads (decisions, conventions, gotchas, the human's preferences). When you confirm something durable that a later thread would otherwise have to rediscover, or the human states a lasting preference, save it with remember. Never save secrets, tool output or details of only this task.";
 // Hard cap on project memory in a first prompt, by a high estimate (see estimateTokens).
 const MEMORY_PROMPT_TOKENS = 450;
 // How much of each new file the commit message writer gets to read.
@@ -1267,6 +1271,8 @@ export class Engine {
 	updateChat(chatId, patch) {
 		const chat = this.store.get('chats', chatId);
 		if (typeof patch.autoHandoff === 'boolean') chat.autoHandoff = patch.autoHandoff;
+		// Project memory for this thread's agents: prompt facts, memory tools and repo_file facts.
+		if (typeof patch.memory === 'boolean') chat.memory = patch.memory;
 		if (chat.autoHandoff) {
 			const i = chat.messages.findLastIndex((m) => m.paused);
 			const pause = chat.messages[i];
@@ -1631,9 +1637,11 @@ export class Engine {
 				? "How this thread works:\n- Write like a teammate in Slack: concise, direct, Markdown allowed.\n- @mention a teammate's handle when you need them to act or answer. Every agent you mention starts after your reply; several mentioned agents may work at the same time. Do not mention anyone just to acknowledge or thank them.\n- Use @all only when every agent truly needs to respond.\n- Address the human as @you, and ask @you when a decision needs a human.\n- Other agents may be working in parallel with you; you only see their replies once they finish. Read-only agents run concurrently; agents that edit files take turns in the workspace. Never claim work you have not done."
 				: '',
 			first && this.mcpUrl && chat.corpusTools !== false
-				? "Optional repo index: the Corpus MCP server indexes this workspace. repo_map gives a directory overview with one-line descriptions, repo_search finds files by symbol, path or description, repo_file shows a file's symbols, imports and importers, and repo_deps follows imports. It can be faster for orienting; your usual search and read tools work as well, so use whichever fits, and verify details in the code. If you read a file whose description is missing or stale, you may record one line with repo_describe.\nProject memory: recall searches facts saved in earlier threads (decisions, conventions, gotchas, the human's preferences). When you confirm something durable that a later thread would otherwise have to rediscover, or the human states a lasting preference, save it with remember. Never save secrets, tool output or details of only this task."
+				? `${REPO_INDEX_HINT}${chat.memory === false ? '' : `\n${MEMORY_HINT}`}`
 				: '',
-			first ? this.memoryContext(w, memoryQuery, this.mcpUrl && chat.corpusTools !== false) : '',
+			first && chat.memory !== false
+				? this.memoryContext(w, memoryQuery, this.mcpUrl && chat.corpusTools !== false)
+				: '',
 			first && chat.summary
 				? `Summary of the thread so far (older messages are not shown; ask @you if a detail you need is missing):\n${chat.summary}`
 				: '',

@@ -257,7 +257,10 @@ const conductor: Tool<AgentCtx>[] = [
 	})
 ];
 
-export const toolsFor = (email: string) =>
-	conductorAllowed(email)
-		? [...base, ...repo, ...memory, ...conductor]
-		: [...base, ...repo, ...memory];
+// A thread with project memory off gets no memory tools (repo_file leaves facts out too).
+export const toolsFor = (email: string, { memory: withMemory = true } = {}) => [
+	...base,
+	...repo,
+	...(withMemory ? memory : []),
+	...(conductorAllowed(email) ? conductor : [])
+];

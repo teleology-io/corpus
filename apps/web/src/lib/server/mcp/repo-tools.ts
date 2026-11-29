@@ -1,7 +1,7 @@
 // Repo index tools: search, map and follow imports in the thread's own workspace (wrx/memory.js).
 import { z } from 'zod';
 import { threadMemory } from '../wrx/index.js';
-import { factsOf } from './memory-tools.js';
+import { factsOf, type Fact } from './memory-tools.js';
 import { tool as define, type Tool } from './protocol.js';
 import type { AgentCtx } from './tools.js';
 
@@ -99,8 +99,11 @@ export const repo: Tool<AgentCtx>[] = [
 		input: z.object({ path: repoPath }),
 		run: async (ctx, i) => {
 			const { f } = await indexedFile(ctx, i.path);
-			const { facts, workspaceId, hashOf } = await factsOf(ctx);
-			const linked = facts.forFile(workspaceId, f.path, hashOf);
+			let linked: Fact[] = [];
+			if ((ctx.agent.chat as { memory?: boolean }).memory !== false) {
+				const { facts, workspaceId, hashOf } = await factsOf(ctx);
+				linked = facts.forFile(workspaceId, f.path, hashOf);
+			}
 			return {
 				path: f.path,
 				lang: f.lang,

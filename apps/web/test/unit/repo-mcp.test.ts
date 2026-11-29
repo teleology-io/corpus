@@ -56,7 +56,13 @@ afterAll(() => {
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const call = async (workspaceId: string, name: string, args: object, canWrite = false) => {
+const call = async (
+	workspaceId: string,
+	name: string,
+	args: object,
+	canWrite = false,
+	memoryOn = true
+) => {
 	const reply = (await handleMessage(
 		{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
 		{
@@ -71,6 +77,7 @@ const call = async (workspaceId: string, name: string, args: object, canWrite = 
 							id: 'c1',
 							title: 'harness',
 							workspaceId,
+							memory: memoryOn,
 							messages: [{ id: 'm1', role: 'user' }]
 						},
 						member: { handle: 'claude' }
@@ -172,7 +179,24 @@ describe('project memory MCP tools', () => {
 		expect(await call('b', 'forget', { id: saved.id }, true)).toMatchObject({
 			error: expect.stringMatching(/not found/)
 		});
+		// With memory off, repo_file shows no facts.
+		expect(await call('a', 'repo_file', { path: 'src/auth.ts' }, false, false)).not.toHaveProperty(
+			'memory'
+		);
 		expect(await call('a', 'forget', { id: saved.id }, true)).toEqual({ deleted: saved.id });
 		expect((await call('a', 'recall', { query: 'webhook' })).facts).toEqual([]);
+	});
+});
+
+describe('memory switch', () => {
+	it('drops the memory tools from a thread with memory off', async () => {
+		const { toolsFor } = await import('../../src/lib/server/mcp/tools.js');
+		const names = (on: boolean) => toolsFor('x@example.com', { memory: on }).map((t) => t.name);
+		expect(names(true)).toEqual(
+			expect.arrayContaining(['remember', 'recall', 'forget', 'repo_file'])
+		);
+		expect(names(false)).not.toEqual(expect.arrayContaining(['remember']));
+		expect(names(false).filter((n) => ['remember', 'recall', 'forget'].includes(n))).toEqual([]);
+		expect(names(false)).toContain('repo_file');
 	});
 });

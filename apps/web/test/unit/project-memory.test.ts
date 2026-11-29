@@ -192,6 +192,23 @@ describe('project memory in the engine', () => {
 			expect(context).toContain(`#${f.id} gotcha`);
 			expect(engine.memoryAction(w.id, 'pin', f.id, true)).toMatchObject({ pinned: true });
 			expect(engine.memoryList(w.id).facts).toHaveLength(1);
+			const member = {
+				id: 'm',
+				name: 'claude',
+				handle: 'claude',
+				provider: 'claude',
+				mode: 'assess'
+			};
+			const chat = {
+				title: 'streams',
+				leadId: 'm',
+				members: [member],
+				messages: [{ id: '1', role: 'user', text: 'why does state stream?' }]
+			};
+			const prompt = (on: boolean) =>
+				engine.prompt({ ...chat, memory: on }, member, { by: 'you' }, w, null);
+			expect(prompt(true)).toContain(`#${f.id} gotcha`);
+			expect(prompt(false)).not.toContain('Project memory');
 			const file = engine.projectMemoryFile(project.id);
 			engine.forgetWorkspaces(new Set([w.id]));
 			expect(engine.projectMemory(project.id).list(w.id)).toEqual([]);

@@ -392,6 +392,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['/stop', 'Stop running agents and clear the queue'],
 		['/lead', 'Make an agent the thread lead', '@agent'],
 		['/auto', 'Toggle auto handoffs (no pause after many agent turns)', '[on|off]'],
+		['/memory', "Toggle project memory for this thread's agents", '[on|off]'],
 		['/mcp', "Choose which of the lead's account MCP servers it can use"],
 		['/event', 'Have an agent add or change a calendar event', '<what and when>'],
 		['/note', 'Have an agent write a note', '<what about>'],
@@ -1071,6 +1072,17 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 		if (name === '/auto') {
 			await setAutoHandoff(arg === 'on' ? true : arg === 'off' ? false : !chat.autoHandoff);
+			return true;
+		}
+		if (name === '/memory') {
+			const on = arg === 'on' ? true : arg === 'off' ? false : chat.memory === false;
+			await api('chat', { chatId, memory: on });
+			await refresh();
+			toast(
+				on
+					? 'Project memory on for this thread'
+					: 'Project memory off for this thread: no facts in prompts, no memory tools. Agents already started keep facts from their first prompt.'
+			);
 			return true;
 		}
 		if (name === '/lead') {

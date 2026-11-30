@@ -1476,6 +1476,14 @@ export class Engine {
 		// A summary that failed to catch up would leave a fresh session with an old summary and a gap
 		// after it, so keep the current session a while longer; only a runaway one is dropped regardless.
 		const runaway = member.turns >= ROTATE_TURNS * 2 || context >= ROTATE_CONTEXT_TOKENS * 1.5;
+		if (rotate && behind && runaway) {
+			// Shown in the thread's activity log: this fresh start's handoff is incomplete.
+			const missing = chat.messages.length - (chat.summaryUpTo || 0);
+			chat.events.push(
+				`@${member.handle} · session reset at its limit with the summary ${missing} messages behind (${chat.summaryError || 'summary not updated'}); it starts from the last ${Math.min(missing, RECENT_WITHOUT_SUMMARY)} messages`
+			);
+			chat.events = chat.events.slice(-250);
+		}
 		if (rotate && (!behind || runaway)) this.dropSession(chat, member);
 		return false;
 	}

@@ -233,6 +233,16 @@ describe('workbench agent context', () => {
 		expect(children[1].args).toEqual(expect.arrayContaining(['--resume', 'a-old']));
 	});
 
+	it('logs a reset that goes ahead with the summary behind', async () => {
+		const chat = longThread();
+		Object.assign(chat.members[0], { sessionId: 'a-old', turns: ROTATE_TURNS * 2, seen: 40 });
+		engine.turn('c', '@a keep going');
+		children[0].emit('close', 1);
+		await settle();
+		expect(children[1].args).not.toContain('--resume');
+		expect(chat.events.at(-1)).toContain('summary 41 messages behind');
+	});
+
 	it('starts a fresh session from where the summary ends, not only the last few messages', () => {
 		const chat = longThread();
 		Object.assign(chat, { summary: '- Goal: older work', summaryUpTo: 30, summaryTriedAt: 41 });

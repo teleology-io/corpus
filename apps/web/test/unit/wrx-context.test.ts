@@ -205,6 +205,25 @@ describe('workbench agent context', () => {
 		expect(children[1].prompt).toContain('old message 39');
 	});
 
+	it('keeps the session when the summary for a rotation fails', async () => {
+		const chat = longThread();
+		Object.assign(chat.members[0], { sessionId: 'a-old', turns: ROTATE_TURNS, seen: 40 });
+		engine.turn('c', '@a keep going');
+		children[0].emit('close', 1);
+		await settle();
+		expect(children[1].args).toEqual(expect.arrayContaining(['--resume', 'a-old']));
+	});
+
+	it('starts a fresh session from where the summary ends, not only the last few messages', () => {
+		const chat = longThread();
+		Object.assign(chat, { summary: '- Goal: older work', summaryUpTo: 30, summaryTriedAt: 41 });
+		engine.turn('c', '@b hello');
+		const [run] = children;
+		expect(run.prompt).toContain('- Goal: older work');
+		expect(run.prompt).toContain('old message 30');
+		expect(run.prompt).not.toContain('old message 29');
+	});
+
 	it('sends the open chat windowed and other chats as a preview', () => {
 		const chat = longThread(100);
 		const other = { ...chat, id: 'd', messages: chat.messages.slice(), summary: 'secret' };

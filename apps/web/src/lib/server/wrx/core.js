@@ -295,7 +295,7 @@ export function summaryPrompt(previous, transcript) {
 		'You maintain the running summary of a Workbench team thread: a chat where a human (@you) works with AI agents on a software project. Agents joining or resuming the thread read this summary instead of the full history.',
 		previous ? `Current summary:\n${previous}` : 'There is no summary yet.',
 		`Messages to fold in:\n${transcript}`,
-		'Write the updated summary. Keep: the goal, decisions made and why, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
+		'Write the updated summary. An agent starting fresh reads it as its handoff, so open with the current task: what is being worked on right now and its next step. Then keep: the goal, decisions made and why, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. List up to five file paths most relevant to the current task. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
 	].join('\n\n');
 }
 // One-shot, tool-free run of the member's provider CLI that only writes text.
@@ -1455,19 +1455,20 @@ export class Engine {
 	prepareContext(chat, member, w) {
 		const rotate = !!member.sessionId && (member.turns || 0) >= ROTATE_TURNS;
 		const fresh = !member.sessionId || rotate;
-		const stale =
+		const behind =
 			chat.messages.length > SUMMARY_AFTER &&
-			chat.messages.length - (chat.summaryUpTo || 0) > RECENT_WITH_SUMMARY &&
-			chat.summaryTriedAt !== chat.messages.length;
-		if (fresh && stale) {
+			chat.messages.length - (chat.summaryUpTo || 0) > RECENT_WITH_SUMMARY;
+		if (fresh && behind && chat.summaryTriedAt !== chat.messages.length) {
+			// pump() comes back here once the summary is written, and rotates then.
 			this.summarize(chat, member, w).finally(() => {
-				if (rotate) this.dropSession(chat, member);
 				this.changed();
 				this.pump();
 			});
 			return true;
 		}
-		if (rotate) this.dropSession(chat, member);
+		// A summary that failed to catch up would leave a fresh session with an old summary and a gap
+		// after it, so keep the current session a while longer; only a runaway one is dropped regardless.
+		if (rotate && (!behind || member.turns >= ROTATE_TURNS * 2)) this.dropSession(chat, member);
 		return false;
 	}
 	// Ends a member's provider session so its next turn starts from the summary and recent messages.
@@ -1637,9 +1638,19 @@ export class Engine {
 	unseen(chat, member) {
 		const held = new Set(member.held);
 		if (!member.sessionId)
-			// A fresh session has no memory of the member's own earlier replies, so include them too.
+			// A fresh session has no memory of the member's own earlier replies, so include them too:
+			// everything after what the summary covers, at least RECENT_WITH_SUMMARY and at most
+			// RECENT_WITHOUT_SUMMARY messages (a summary that fell behind leaves no gap).
 			return chat.messages
-				.slice(-(chat.summary ? RECENT_WITH_SUMMARY : RECENT_WITHOUT_SUMMARY))
+				.slice(
+					chat.summary
+						? Math.max(
+								0,
+								Math.min(chat.summaryUpTo || 0, chat.messages.length - RECENT_WITH_SUMMARY),
+								chat.messages.length - RECENT_WITHOUT_SUMMARY
+							)
+						: -RECENT_WITHOUT_SUMMARY
+				)
 				.filter((m) => m.status !== 'running');
 		return chat.messages
 			.filter((m, i) => i >= member.seen || held.has(m.id))

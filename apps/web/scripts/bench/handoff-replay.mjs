@@ -6,7 +6,8 @@
 // For each of the longest threads, at a few cut points, it rebuilds the summary the way Workbench does
 // (summaryPrompt over summaryInput, folded every --every messages and at each cut) and the transcript a
 // fresh session gets (freshHistory + promptTranscript). It compares that handoff with the no-summary
-// fallback (the last 30 messages) on:
+// handoff before the fill change (summary + messages after it, minimum 6, cut at 24k characters
+// mid-message: "before") and with the no-summary fallback (the last 30 messages: "recent") on:
 //   - size, in rough tokens;
 //   - a deterministic checklist: file paths, commit hashes and `code` names mentioned in 2+ messages
 //     before the cut, and how many of them each handoff still contains;
@@ -32,6 +33,7 @@ const DRY = !!arg('dry');
 const QUIZ_INPUT_CHARS = 150000;
 const QUESTIONS = 6;
 
+const failures = [];
 let spent = 0;
 let calls = 0;
 async function ask(prompt) {
@@ -105,6 +107,36 @@ function handoffWithSummary(chat) {
 		.filter(Boolean)
 		.join('\n\n');
 }
+// The handoff as it was before freshHistory filled to the transcript budget, for comparison.
+function handoffBefore(chat) {
+	const n = chat.messages.length;
+	const start = chat.summary
+		? Math.max(0, Math.min(chat.summaryUpTo || 0, n - 6), n - 30)
+		: Math.max(0, n - 30);
+	const history = chat.messages
+		.slice(start)
+		.filter((m) => m.status !== 'running' && (m.text || m.role !== 'agent'));
+	const name = (m) =>
+		m.role === 'user'
+			? 'You (@you, the human)'
+			: m.role === 'system'
+				? 'Workbench'
+				: ((x) => (x ? `${x.name} (@${x.handle})` : 'Former agent'))(
+						chat.members.find((x) => x.id === m.memberId)
+					);
+	const transcript = history
+		.map((m) => `[${name(m)}] ${m.text}`)
+		.join('\n\n')
+		.slice(-24000);
+	return [
+		chat.summary
+			? `Summary of the thread so far (older messages are not shown; ask @you if a detail you need is missing):\n${chat.summary}`
+			: '',
+		`${chat.summary ? 'Latest thread messages' : 'Recent thread messages'}:\n${transcript}`
+	]
+		.filter(Boolean)
+		.join('\n\n');
+}
 function handoffWithout(chat) {
 	const bare = { ...chat, summary: null, summaryUpTo: 0 };
 	const history = freshHistory(bare).filter((m) => m.text || m.role !== 'agent');
@@ -125,13 +157,19 @@ const answerPrompt = (handoff, questions) =>
 		`Questions:\n${questions.map((x, i) => `${i + 1}. ${x.q}`).join('\n')}`,
 		'Reply with JSON only: ["answer 1", "answer 2", ...]'
 	].join('\n\n');
-const gradePrompt = (questions, x, y) =>
+const LABELS = ['X', 'Y', 'Z'];
+const gradePrompt = (questions, sets) =>
 	[
-		'Grade two sets of answers against the reference answers. Score each answer 2 if it matches the reference in substance, 1 if partly right or vague, 0 if wrong, missing or "unknown". Judge substance, not wording.',
+		`Grade ${sets.length} sets of answers (${LABELS.slice(0, sets.length).join(', ')}) against the reference answers. Score each answer 2 if it matches the reference in substance, 1 if partly right or vague, 0 if wrong, missing or "unknown". Judge substance, not wording.`,
 		questions
-			.map((q, i) => `Q${i + 1}: ${q.q}\nReference: ${q.a}\nX: ${x[i] ?? ''}\nY: ${y[i] ?? ''}`)
+			.map(
+				(q, i) =>
+					`Q${i + 1}: ${q.q}\nReference: ${q.a}\n${sets.map((s, j) => `${LABELS[j]}: ${s[i] ?? ''}`).join('\n')}`
+			)
 			.join('\n\n'),
-		'Reply with JSON only: {"x": [scores], "y": [scores]}'
+		`Reply with JSON only: {${LABELS.slice(0, sets.length)
+			.map((l) => `"${l}": [scores]`)
+			.join(', ')}}`
 	].join('\n\n');
 
 async function fold(chat) {
@@ -167,6 +205,7 @@ async function replay(source) {
 		const before = usable(chat);
 		const items = checklist(before);
 		const withSummary = handoffWithSummary(chat);
+		const before_ = handoffBefore(chat);
 		const without = handoffWithout(chat);
 		const result = {
 			thread: source.title,
@@ -174,6 +213,7 @@ async function replay(source) {
 			messages: source.messages.length,
 			full: { tokens: tokens(fullTranscript(chat, before)) },
 			summary: { tokens: tokens(withSummary), kept: kept(items, withSummary) },
+			before: { tokens: tokens(before_), kept: kept(items, before_) },
 			recent: { tokens: tokens(without), kept: kept(items, without) },
 			checklist: items.length,
 			missing: items.filter((i) => !withSummary.includes(i)).slice(0, 15)
@@ -184,23 +224,32 @@ async function replay(source) {
 					0,
 					QUESTIONS
 				);
-				const [a, b] = await Promise.all([
-					ask(answerPrompt(withSummary, questions)).then(parseJson),
-					ask(answerPrompt(without, questions)).then(parseJson)
-				]);
-				// Blind: the grader sees X and Y in random order.
-				const flip = Math.random() < 0.5;
-				const g = parseJson(await ask(gradePrompt(questions, flip ? b : a, flip ? a : b)));
-				const [sa, sb] = flip ? [g.y, g.x] : [g.x, g.y];
-				const total = (s) => (s || []).reduce((t, v) => t + Number(v || 0), 0);
+				const variants = ['summary', 'before', 'recent'];
+				const texts = { summary: withSummary, before: before_, recent: without };
+				const answers = await Promise.all(
+					variants.map((v) => ask(answerPrompt(texts[v], questions)).then(parseJson))
+				);
+				// Blind: the grader sees the answer sets under shuffled labels.
+				const order = variants.map((_, i) => i).sort(() => Math.random() - 0.5);
+				const g = parseJson(
+					await ask(
+						gradePrompt(
+							questions,
+							order.map((i) => answers[i])
+						)
+					)
+				);
+				const scores = {};
+				order.forEach((i, j) => (scores[variants[i]] = g[LABELS[j]] || []));
+				const total = (s) => s.reduce((t, v) => t + Number(v || 0), 0);
 				result.quiz = {
 					max: questions.length * 2,
-					summary: total(sa),
-					recent: total(sb),
+					...Object.fromEntries(variants.map((v) => [v, total(scores[v])])),
 					questions: questions.map((q, i) => ({
 						...q,
-						summary: { answer: a[i], score: sa?.[i] },
-						recent: { answer: b[i], score: sb?.[i] }
+						...Object.fromEntries(
+							variants.map((v, k) => [v, { answer: answers[k][i], score: scores[v][i] }])
+						)
 					}))
 				};
 			} catch (e) {
@@ -210,7 +259,7 @@ async function replay(source) {
 		}
 		results.push(result);
 		console.error(
-			`  ${source.title} @${cut}: checklist ${result.summary.kept}/${result.checklist} vs ${result.recent.kept}${result.quiz ? `, quiz ${result.quiz.summary}/${result.quiz.max} vs ${result.quiz.recent}` : ''}`
+			`  ${source.title} @${cut}: checklist ${result.summary.kept}/${result.checklist} vs before ${result.before.kept} vs recent ${result.recent.kept}${result.quiz ? `, quiz ${result.quiz.summary}/${result.quiz.max} vs ${result.quiz.before} vs ${result.quiz.recent}` : ''}`
 		);
 	}
 	return results;
@@ -219,7 +268,16 @@ async function replay(source) {
 console.error(
 	`Replaying ${picked.length} threads${DRY ? ' (dry: no model calls)' : ` with ${MODEL}`}…`
 );
-const cases = (await pool(picked, 3, replay)).flat();
+// A failed thread (a usage limit, say) is reported and skipped, so the cuts that finished still count.
+const cases = (
+	await pool(picked, 3, (chat) =>
+		replay(chat).catch((e) => {
+			console.error(`  ${chat.title}: stopped, ${e.message.split('\n')[0].slice(0, 200)}`);
+			failures.push(chat.title);
+			return [];
+		})
+	)
+).flat();
 
 const sum = (f) => cases.reduce((s, c) => s + (f(c) || 0), 0);
 const quizzed = cases.filter((c) => c.quiz);
@@ -231,46 +289,45 @@ p(
 );
 p();
 p(
-	`"Summary" is what a fresh Workbench session gets (summary + messages after it). "Recent" is the fallback without a summary (last 30 messages). "Full" is the whole thread up to the cut.`
+	`"Summary" is what a fresh Workbench session gets now (summary + messages after it, filled with older ones to ~6k tokens). "Before" is the same summary with the old window (messages after it, minimum 6). "Recent" is the fallback without a summary (last 30 messages). "Full" is the whole thread up to the cut.`
 );
 p();
 p(
-	`| Thread | Cut | Full ≈tok | Summary ≈tok | Recent ≈tok | Checklist kept: summary | recent | Quiz: summary | recent |`
+	`| Thread | Cut | Full ≈tok | Summary ≈tok | Before ≈tok | Recent ≈tok | Checklist: summary | before | recent | Quiz: summary | before | recent |`
 );
-p(`|---|---:|---:|---:|---:|---:|---:|---:|---:|`);
+p(`|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|`);
 for (const c of cases)
 	p(
-		`| ${c.thread} | ${c.cut}/${c.messages} | ${c.full.tokens} | ${c.summary.tokens} | ${c.recent.tokens} | ${c.summary.kept}/${c.checklist} | ${c.recent.kept}/${c.checklist} | ${c.quiz ? `${c.quiz.summary}/${c.quiz.max}` : c.quizError ? 'error' : '–'} | ${c.quiz ? `${c.quiz.recent}/${c.quiz.max}` : '–'} |`
+		`| ${c.thread} | ${c.cut}/${c.messages} | ${c.full.tokens} | ${c.summary.tokens} | ${c.before.tokens} | ${c.recent.tokens} | ${c.summary.kept}/${c.checklist} | ${c.before.kept}/${c.checklist} | ${c.recent.kept}/${c.checklist} | ${c.quiz ? `${c.quiz.summary}/${c.quiz.max}` : c.quizError ? 'error' : '–'} | ${c.quiz ? `${c.quiz.before}/${c.quiz.max}` : '–'} | ${c.quiz ? `${c.quiz.recent}/${c.quiz.max}` : '–'} |`
 	);
 p();
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '–');
 p(`## Totals`);
+const VARIANTS = ['summary', 'before', 'recent'];
+const each = (f) => VARIANTS.map((v) => `${v} ${f(v)}`).join(', ');
 p(
-	`- Checklist kept: summary ${pct(
-		sum((c) => c.summary.kept),
-		sum((c) => c.checklist)
-	)}, recent ${pct(
-		sum((c) => c.recent.kept),
-		sum((c) => c.checklist)
+	`- Checklist kept: ${each((v) =>
+		pct(
+			sum((c) => c[v].kept),
+			sum((c) => c.checklist)
+		)
 	)}.`
 );
 if (quizzed.length)
 	p(
-		`- Quiz score: summary ${pct(
-			sum((c) => c.quiz?.summary),
-			sum((c) => c.quiz?.max)
-		)}, recent ${pct(
-			sum((c) => c.quiz?.recent),
-			sum((c) => c.quiz?.max)
+		`- Quiz score: ${each((v) =>
+			pct(
+				sum((c) => c.quiz?.[v]),
+				sum((c) => c.quiz?.max)
+			)
 		)} (${quizzed.length} cuts, ${sum((c) => c.quiz?.max) / 2} questions).`
 	);
 p(
-	`- Handoff size vs full thread: summary ${pct(
-		sum((c) => c.summary.tokens),
-		sum((c) => c.full.tokens)
-	)}, recent ${pct(
-		sum((c) => c.recent.tokens),
-		sum((c) => c.full.tokens)
+	`- Handoff size vs full thread: ${each((v) =>
+		pct(
+			sum((c) => c[v].tokens),
+			sum((c) => c.full.tokens)
+		)
 	)}.`
 );
 p();
@@ -280,6 +337,10 @@ for (const c of cases)
 		`- ${c.thread} @${c.cut}: ${c.missing.length ? c.missing.map((m) => `\`${m.replace(/`/g, '')}\``).join(', ') : 'none'}`
 	);
 p();
+if (failures.length)
+	p(
+		`Incomplete: ${failures.join(', ')} stopped early (see the log). Totals cover the cuts that finished.\n`
+	);
 p(
 	`Small sample, one grader model: read this as a direction, not a verdict. Per-question answers and each summary are in cases.json.`
 );

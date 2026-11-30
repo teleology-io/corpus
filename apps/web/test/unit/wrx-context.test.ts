@@ -9,6 +9,8 @@ import {
 	ROTATE_TURNS,
 	Store,
 	clientChats,
+	freshHistory,
+	promptTranscript,
 	turnCosts
 } from '../../src/lib/server/wrx/core.js';
 
@@ -251,7 +253,34 @@ describe('workbench agent context', () => {
 		const [run] = children;
 		expect(run.prompt).toContain('- Goal: older work');
 		expect(run.prompt).toContain('old message 30');
-		expect(run.prompt).not.toContain('old message 29');
+		// Short messages: older ones fill in, up to 30 in all (the 41st is the new one).
+		expect(run.prompt).toContain('old message 11');
+		expect(run.prompt).not.toContain('old message 10');
+	});
+
+	it('fills a fresh start with older messages only while they fit the transcript budget', () => {
+		const chat = longThread();
+		for (const m of chat.messages.slice(0, 30)) m.text = `${m.text} ${'x'.repeat(3000)}`;
+		Object.assign(chat, { summary: '- Goal: older work', summaryUpTo: 30, summaryTriedAt: 41 });
+		const history = freshHistory(chat);
+		// The 11 messages after the summary, then about 7 of the 3k-character ones before it.
+		expect(history[0].text).toMatch(/^old message 2[2-4] /);
+		expect(history.at(-1).text).toBe('old message 39');
+		expect(promptTranscript(chat, history).length).toBeLessThanOrEqual(24000);
+	});
+
+	it('trims the prompt transcript by whole messages', () => {
+		const chat = engine.store.get('chats', 'c');
+		const history = [0, 1, 2].map((i) => ({
+			id: `m${i}`,
+			role: 'user',
+			text: `${i}:${'y'.repeat(10000)}`,
+			at: ''
+		}));
+		const text = promptTranscript(chat, history);
+		expect(text.startsWith('[You (@you, the human)] 1:')).toBe(true);
+		const huge = promptTranscript(chat, [{ ...history[0], text: 'z'.repeat(30000) }]);
+		expect(huge).toHaveLength(24000);
 	});
 
 	it('sends the open chat windowed and other chats as a preview', () => {

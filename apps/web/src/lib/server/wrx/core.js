@@ -290,6 +290,9 @@ export const ROTATE_TURNS = 25;
 export const ROTATE_CONTEXT_TOKENS = 120000;
 const RECENT_WITH_SUMMARY = 6;
 const RECENT_WITHOUT_SUMMARY = 30;
+// Most of a thread an agent's prompt carries, in characters (about 6k tokens). A fresh session with a
+// summary fills up to this with older messages too, so it keeps recent reasons the summary dropped.
+const PROMPT_TRANSCRIPT_CHARS = 24000;
 // A fresh start in a thread longer than this refreshes the summary first.
 const SUMMARY_AFTER = 30;
 const SUMMARY_INPUT_CHARS = 60000;
@@ -299,7 +302,7 @@ export function summaryPrompt(previous, transcript) {
 		'You maintain the running summary of a Workbench team thread: a chat where a human (@you) works with AI agents on a software project. Agents joining or resuming the thread read this summary instead of the full history.',
 		previous ? `Current summary:\n${previous}` : 'There is no summary yet.',
 		`Messages to fold in:\n${transcript}`,
-		'Write the updated summary. An agent starting fresh reads it as its handoff, so open with the current task: what is being worked on right now and its next step. Then keep: the goal, decisions made and why, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. List up to five file paths most relevant to the current task. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
+		'Write the updated summary. An agent starting fresh reads it as its handoff, so open with the current task: what is being worked on right now and its next step. Then keep: the goal, decisions made, each with a one-line reason, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. List up to five file paths most relevant to the current task. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
 	].join('\n\n');
 }
 // What the next summary folds in: the messages after the current summary, up to the first one still
@@ -323,21 +326,21 @@ export function summaryInput(chat) {
 }
 // The messages a fresh session receives besides the summary: everything after what the summary covers,
 // at least RECENT_WITH_SUMMARY and at most RECENT_WITHOUT_SUMMARY (a summary that fell behind leaves no
-// gap). A fresh session has no memory of the member's own earlier replies, so those are included too.
+// gap), then older ones while they fit in PROMPT_TRANSCRIPT_CHARS, up to RECENT_WITHOUT_SUMMARY in all.
+// A fresh session has no memory of the member's own earlier replies, so those are included too.
 export function freshHistory(chat) {
 	const n = chat.messages.length;
-	return chat.messages
-		.slice(
-			chat.summary
-				? Math.max(
-						0,
-						Math.min(chat.summaryUpTo || 0, n - RECENT_WITH_SUMMARY),
-						n - RECENT_WITHOUT_SUMMARY
-					)
-				: -RECENT_WITHOUT_SUMMARY
-		)
-		.filter((m) => m.status !== 'running');
+	if (!chat.summary) return chat.messages.slice(-RECENT_WITHOUT_SUMMARY).filter(done);
+	const floor = Math.max(0, n - RECENT_WITHOUT_SUMMARY);
+	let start = Math.max(floor, Math.min(chat.summaryUpTo || 0, n - RECENT_WITH_SUMMARY));
+	let size = chat.messages.slice(start).reduce((t, m) => t + promptSize(m), 0);
+	while (start > floor && size + promptSize(chat.messages[start - 1]) <= PROMPT_TRANSCRIPT_CHARS)
+		size += promptSize(chat.messages[--start]);
+	return chat.messages.slice(start).filter(done);
 }
+const done = (m) => m.status !== 'running';
+// About what a message takes up in promptTranscript: its text plus the speaker line.
+const promptSize = (m) => (m.status === 'running' ? 0 : (m.text?.length || 0) + 60);
 // How messages appear in an agent's prompt: speaker, text and attachment names (never tool calls).
 export function promptTranscript(chat, history) {
 	const who = (m) =>
@@ -348,13 +351,18 @@ export function promptTranscript(chat, history) {
 				: ((x) => (x ? `${x.name} (@${x.handle})` : 'Former agent'))(
 						chat.members.find((x) => x.id === m.memberId)
 					);
-	return history
-		.map((m) => {
-			const attached = [...(m.images || []), ...(m.files || [])];
-			return `[${who(m)}] ${m.text}${attached.length ? `${m.text ? ' ' : ''}[attached ${attached.map((i) => i.name).join(', ')}]` : ''}`;
-		})
-		.join('\n\n')
-		.slice(-24000);
+	const parts = history.map((m) => {
+		const attached = [...(m.images || []), ...(m.files || [])];
+		return `[${who(m)}] ${m.text}${attached.length ? `${m.text ? ' ' : ''}[attached ${attached.map((i) => i.name).join(', ')}]` : ''}`;
+	});
+	// The newest messages that fit, whole: cutting the oldest one mid-text loses who said it. A single
+	// message longer than the cap keeps its end.
+	let start = parts.length;
+	let size = 0;
+	while (start > 0 && size + parts[start - 1].length + 2 <= PROMPT_TRANSCRIPT_CHARS)
+		size += parts[--start].length + 2;
+	if (start === parts.length && parts.length) return parts.at(-1).slice(-PROMPT_TRANSCRIPT_CHARS);
+	return parts.slice(start).join('\n\n');
 }
 // Each agent message's own cost. Messages with sessionCostUsd already hold it; older ones hold the
 // running total of the Claude process they ran in, so theirs is the rise since the member's previous

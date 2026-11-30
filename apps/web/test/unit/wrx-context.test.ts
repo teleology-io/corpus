@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Engine, ROTATE_TURNS, Store, clientChats } from '../../src/lib/server/wrx/core.js';
+import {
+	Engine,
+	ROTATE_CONTEXT_TOKENS,
+	ROTATE_TURNS,
+	Store,
+	clientChats
+} from '../../src/lib/server/wrx/core.js';
 
 type FakeChild = EventEmitter & {
 	stdout: EventEmitter & { setEncoding: () => void };
@@ -184,6 +190,19 @@ describe('workbench agent context', () => {
 		expect(chat.summaryUpTo).toBe(41);
 	});
 
+	it('rotates a session whose context passed the token limit before ROTATE_TURNS', () => {
+		const chat = engine.store.get('chats', 'c');
+		Object.assign(chat.members[0], {
+			sessionId: 'a-old',
+			turns: 3,
+			seen: 0,
+			contextTokens: ROTATE_CONTEXT_TOKENS
+		});
+		engine.turn('c', '@a next');
+		expect(children[0].args).not.toContain('--resume');
+		expect(chat.members[0].contextTokens).toBe(0);
+	});
+
 	it('keeps resuming a session below the rotation threshold', () => {
 		const chat = longThread();
 		Object.assign(chat.members[0], { sessionId: 'a-old', turns: 3, seen: 40 });
@@ -293,6 +312,28 @@ describe('persistent Claude sessions', () => {
 		vi.restoreAllMocks();
 		engine.flushChanges();
 		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("records the session's context size from the latest model call", () => {
+		engine.turn('c', 'hi');
+		const [a] = children;
+		const usage = (input: number) =>
+			emit(a, {
+				type: 'assistant',
+				message: {
+					content: [{ type: 'text', text: 'ok' }],
+					usage: {
+						input_tokens: input,
+						cache_read_input_tokens: 1000,
+						cache_creation_input_tokens: 10
+					}
+				}
+			});
+		usage(5);
+		usage(7);
+		result(a);
+		expect(chat().members[0].contextTokens).toBe(1017);
+		expect(chat().messages.at(-1).contextTokens).toBe(1017);
 	});
 
 	it('ends the turn on result and reuses the live process for the next message', () => {

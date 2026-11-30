@@ -284,6 +284,10 @@ export function safeFileName(name, fallback) {
 // slows each resume. After ROTATE_TURNS turns the session is dropped and the next turn starts fresh
 // from the thread summary plus the last RECENT_WITH_SUMMARY messages.
 export const ROTATE_TURNS = 25;
+// Or sooner, once the context a Claude session sends with each request passes this many tokens (the
+// latest model call's input, cache reads and cache writes). Turns heavy with tool output get there
+// well before ROTATE_TURNS. Codex reports only whole-turn totals, so it rotates by turns alone.
+export const ROTATE_CONTEXT_TOKENS = 120000;
 const RECENT_WITH_SUMMARY = 6;
 const RECENT_WITHOUT_SUMMARY = 30;
 // A fresh start in a thread longer than this refreshes the summary first.
@@ -1453,7 +1457,10 @@ export class Engine {
 	// Before a member's turn: rotate an oversized session, and make sure a fresh start in a long thread
 	// has an up-to-date summary. Returns true while a summary is being written; pump() retries after.
 	prepareContext(chat, member, w) {
-		const rotate = !!member.sessionId && (member.turns || 0) >= ROTATE_TURNS;
+		const context = member.contextTokens || 0;
+		const rotate =
+			!!member.sessionId &&
+			((member.turns || 0) >= ROTATE_TURNS || context >= ROTATE_CONTEXT_TOKENS);
 		const fresh = !member.sessionId || rotate;
 		const behind =
 			chat.messages.length > SUMMARY_AFTER &&
@@ -1468,13 +1475,15 @@ export class Engine {
 		}
 		// A summary that failed to catch up would leave a fresh session with an old summary and a gap
 		// after it, so keep the current session a while longer; only a runaway one is dropped regardless.
-		if (rotate && (!behind || member.turns >= ROTATE_TURNS * 2)) this.dropSession(chat, member);
+		const runaway = member.turns >= ROTATE_TURNS * 2 || context >= ROTATE_CONTEXT_TOKENS * 1.5;
+		if (rotate && (!behind || runaway)) this.dropSession(chat, member);
 		return false;
 	}
 	// Ends a member's provider session so its next turn starts from the summary and recent messages.
 	dropSession(chat, member) {
 		member.sessionId = null;
 		member.turns = 0;
+		member.contextTokens = 0;
 		member.seen = 0;
 		this.killSession(`${chat.id}:${member.id}`);
 	}
@@ -1876,6 +1885,11 @@ export class Engine {
 				resultError = true;
 				msg.error =
 					data.error?.message || data.result || data.message || 'Provider reported a failure';
+			}
+			// Each model call reports the context it was sent; the latest is the session's current size.
+			if (data.type === 'assistant' && !data.parent_tool_use_id && data.message?.usage) {
+				const u = usageOf(data.message.usage);
+				msg.contextTokens = member.contextTokens = u.input + u.cacheRead + u.cacheWrite;
 			}
 			if (data.type === 'assistant' && !data.parent_tool_use_id)
 				for (const c of data.message?.content || []) {

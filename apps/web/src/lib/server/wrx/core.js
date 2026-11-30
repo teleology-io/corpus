@@ -302,6 +302,79 @@ export function summaryPrompt(previous, transcript) {
 		'Write the updated summary. An agent starting fresh reads it as its handoff, so open with the current task: what is being worked on right now and its next step. Then keep: the goal, decisions made and why, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. List up to five file paths most relevant to the current task. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
 	].join('\n\n');
 }
+// What the next summary folds in: the messages after the current summary, up to the first one still
+// running. Pure, so the handoff replay benchmark (scripts/bench) runs exactly this.
+export function summaryInput(chat) {
+	const running = chat.messages.findIndex((m) => m.status === 'running');
+	const upTo = running === -1 ? chat.messages.length : running;
+	const name = (m) =>
+		m.role === 'user'
+			? '@you'
+			: m.role === 'system'
+				? 'Workbench'
+				: `@${chat.members.find((x) => x.id === m.memberId)?.handle || 'former-agent'}`;
+	const transcript = chat.messages
+		.slice(chat.summaryUpTo || 0, upTo)
+		.filter((m) => m.text)
+		.map((m) => `[${name(m)}] ${m.text}`)
+		.join('\n\n')
+		.slice(-SUMMARY_INPUT_CHARS);
+	return { upTo, transcript };
+}
+// The messages a fresh session receives besides the summary: everything after what the summary covers,
+// at least RECENT_WITH_SUMMARY and at most RECENT_WITHOUT_SUMMARY (a summary that fell behind leaves no
+// gap). A fresh session has no memory of the member's own earlier replies, so those are included too.
+export function freshHistory(chat) {
+	const n = chat.messages.length;
+	return chat.messages
+		.slice(
+			chat.summary
+				? Math.max(
+						0,
+						Math.min(chat.summaryUpTo || 0, n - RECENT_WITH_SUMMARY),
+						n - RECENT_WITHOUT_SUMMARY
+					)
+				: -RECENT_WITHOUT_SUMMARY
+		)
+		.filter((m) => m.status !== 'running');
+}
+// How messages appear in an agent's prompt: speaker, text and attachment names (never tool calls).
+export function promptTranscript(chat, history) {
+	const who = (m) =>
+		m.role === 'user'
+			? 'You (@you, the human)'
+			: m.role === 'system'
+				? 'Workbench'
+				: ((x) => (x ? `${x.name} (@${x.handle})` : 'Former agent'))(
+						chat.members.find((x) => x.id === m.memberId)
+					);
+	return history
+		.map((m) => {
+			const attached = [...(m.images || []), ...(m.files || [])];
+			return `[${who(m)}] ${m.text}${attached.length ? `${m.text ? ' ' : ''}[attached ${attached.map((i) => i.name).join(', ')}]` : ''}`;
+		})
+		.join('\n\n')
+		.slice(-24000);
+}
+// Each agent message's own cost. Messages with sessionCostUsd already hold it; older ones hold the
+// running total of the Claude process they ran in, so theirs is the rise since the member's previous
+// one (a drop means a new process). A new process that ends above the old one's total reads as a rise.
+export function turnCosts(chat) {
+	const costs = new Map(); // message id -> cost of that turn
+	const last = new Map(); // member id -> its process's running total so far
+	for (const m of chat.messages) {
+		if (m.role !== 'agent' || typeof m.costUsd !== 'number') continue;
+		const prev = last.get(m.memberId) ?? 0;
+		if (m.sessionCostUsd !== undefined) {
+			costs.set(m.id, m.costUsd);
+			last.set(m.memberId, m.sessionCostUsd);
+		} else {
+			costs.set(m.id, m.costUsd >= prev ? m.costUsd - prev : m.costUsd);
+			last.set(m.memberId, m.costUsd);
+		}
+	}
+	return costs;
+}
 // One-shot, tool-free run of the member's provider CLI that only writes text.
 export function summaryArgs(provider) {
 	return provider === 'codex'
@@ -518,6 +591,21 @@ function migrateChat(c) {
 		m.status = 'idle';
 		m.live = false;
 		delete m.waiting;
+	}
+	if (!c.turnCosts) {
+		// Costs saved before each turn's own cost was kept: recount them from the running totals.
+		const costs = turnCosts(c);
+		for (const msg of c.messages)
+			if (costs.has(msg.id) && msg.sessionCostUsd === undefined) {
+				msg.sessionCostUsd = msg.costUsd;
+				msg.costUsd = costs.get(msg.id);
+			}
+		for (const m of c.members)
+			if (m.provider !== 'codex')
+				m.costUsd = c.messages
+					.filter((msg) => msg.memberId === m.id)
+					.reduce((sum, msg) => sum + (costs.get(msg.id) || 0), 0);
+		c.turnCosts = true;
 	}
 	delete c.summarizing;
 	if (c.status === 'running' || c.status === 'queued') {
@@ -1255,6 +1343,7 @@ export class Engine {
 			maxHops: MAX_HOPS,
 			messages: [],
 			events: [],
+			turnCosts: true,
 			createdAt: now()
 		};
 		const team =
@@ -1498,20 +1587,7 @@ export class Engine {
 	// Folds the messages since the last summary into chat.summary with a one-shot provider run. Never
 	// rejects: on failure the old summary stays and the turn goes ahead with it (or raw recent messages).
 	summarize(chat, member, w) {
-		const running = chat.messages.findIndex((m) => m.status === 'running');
-		const upTo = running === -1 ? chat.messages.length : running;
-		const name = (m) =>
-			m.role === 'user'
-				? '@you'
-				: m.role === 'system'
-					? 'Workbench'
-					: `@${chat.members.find((x) => x.id === m.memberId)?.handle || 'former-agent'}`;
-		const transcript = chat.messages
-			.slice(chat.summaryUpTo || 0, upTo)
-			.filter((m) => m.text)
-			.map((m) => `[${name(m)}] ${m.text}`)
-			.join('\n\n')
-			.slice(-SUMMARY_INPUT_CHARS);
+		const { upTo, transcript } = summaryInput(chat);
 		chat.summarizing = true;
 		chat.summaryTriedAt = chat.messages.length;
 		this.changed();
@@ -1658,17 +1734,7 @@ export class Engine {
 			// A fresh session has no memory of the member's own earlier replies, so include them too:
 			// everything after what the summary covers, at least RECENT_WITH_SUMMARY and at most
 			// RECENT_WITHOUT_SUMMARY messages (a summary that fell behind leaves no gap).
-			return chat.messages
-				.slice(
-					chat.summary
-						? Math.max(
-								0,
-								Math.min(chat.summaryUpTo || 0, chat.messages.length - RECENT_WITH_SUMMARY),
-								chat.messages.length - RECENT_WITHOUT_SUMMARY
-							)
-						: -RECENT_WITHOUT_SUMMARY
-				)
-				.filter((m) => m.status !== 'running');
+			return freshHistory(chat);
 		return chat.messages
 			.filter((m, i) => i >= member.seen || held.has(m.id))
 			.filter((m) => m.memberId !== member.id && m.status !== 'running');
@@ -1689,14 +1755,6 @@ export class Engine {
 	}
 	prompt(chat, member, job, w, environment, images = [], files = []) {
 		const first = !member.sessionId;
-		const who = (m) =>
-			m.role === 'user'
-				? 'You (@you, the human)'
-				: m.role === 'system'
-					? 'Workbench'
-					: ((x) => (x ? `${x.name} (@${x.handle})` : 'Former agent'))(
-							chat.members.find((x) => x.id === m.memberId)
-						);
 		const roster = [
 			'- @you — the human running this thread',
 			...chat.members.map(
@@ -1705,13 +1763,7 @@ export class Engine {
 			)
 		].join('\n');
 		const history = this.unseen(chat, member).filter((m) => m.text || m.role !== 'agent');
-		const transcript = history
-			.map(
-				(m) =>
-					`[${who(m)}] ${m.text}${[...(m.images || []), ...(m.files || [])].length ? `${m.text ? ' ' : ''}[attached ${[...(m.images || []), ...(m.files || [])].map((i) => i.name).join(', ')}]` : ''}`
-			)
-			.join('\n\n')
-			.slice(-24000);
+		const transcript = promptTranscript(chat, history);
 		// What the facts are ranked against: the thread's title and what the human wrote most recently.
 		const memoryQuery = first
 			? [
@@ -2123,6 +2175,13 @@ export class Engine {
 	sessionLine(s, line) {
 		const data = this.parseLine(s.chat, line);
 		if (!data) return;
+		if (data.type === 'result' && typeof data.total_cost_usd === 'number') {
+			// A live process reports the running total of everything it has spent, so keep only what this
+			// turn added. (Adding the totals up counted each earlier turn again on every result.)
+			const total = data.total_cost_usd;
+			data.total_cost_usd = Math.max(0, total - (s.costSeen || 0));
+			s.costSeen = total;
+		}
 		if (!s.turn) {
 			// Output between turns comes from a background task waking the agent. It gets its own
 			// message, opened on the first thing the agent says; status pings alone only get logged.
@@ -2140,6 +2199,8 @@ export class Engine {
 		const t = s.turn;
 		t.handle(data);
 		if (data.type === 'result') {
+			// Marks msg.costUsd as this turn's own cost; messages from before this hold the running total.
+			if (s.costSeen !== undefined) t.msg.sessionCostUsd = s.costSeen;
 			s.turn = null;
 			t.finish(0, null, s.stderr);
 		}

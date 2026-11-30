@@ -8,7 +8,8 @@ import {
 	ROTATE_CONTEXT_TOKENS,
 	ROTATE_TURNS,
 	Store,
-	clientChats
+	clientChats,
+	turnCosts
 } from '../../src/lib/server/wrx/core.js';
 
 type FakeChild = EventEmitter & {
@@ -377,10 +378,28 @@ describe('persistent Claude sessions', () => {
 		expect(woke.by).toBe('background');
 		expect(woke.status).toBe('running');
 		expect(chat().status).toBe('running');
-		result(a, 0.02);
+		result(a, 0.03); // the process reports its running total
 		expect(woke.status).toBe('done');
 		expect(woke.text).toBe('GAN finished, e2e started');
+		expect(woke.costUsd).toBeCloseTo(0.02);
 		expect(chat().members[0].costUsd).toBeCloseTo(0.03);
+	});
+
+	it("counts each turn's own cost from the process's running total", () => {
+		engine.turn('c', 'one');
+		const [a] = children;
+		result(a, 0.5);
+		engine.turn('c', 'two');
+		result(a, 0.75);
+		engine.turn('c', 'three');
+		result(a, 0.75); // a turn that spent nothing
+		const costs = chat()
+			.messages.filter((m: { role: string }) => m.role === 'agent')
+			.map((m: { costUsd?: number }) => m.costUsd ?? 0);
+		expect(costs[0]).toBeCloseTo(0.5);
+		expect(costs[1]).toBeCloseTo(0.25);
+		expect(costs[2] ?? 0).toBe(0);
+		expect(chat().members[0].costUsd).toBeCloseTo(0.75);
 	});
 
 	it('queues a message sent during a background turn until it ends', () => {
@@ -420,5 +439,68 @@ describe('persistent Claude sessions', () => {
 		expect(msg.status).toBe('failed');
 		expect(msg.error).toBe('boom');
 		expect(chat().members[0].live).toBe(false);
+	});
+});
+
+describe('turn costs', () => {
+	const msg = (id: string, memberId: string, costUsd?: number, extra = {}) => ({
+		id,
+		role: 'agent',
+		memberId,
+		text: id,
+		status: 'done',
+		...(costUsd === undefined ? {} : { costUsd }),
+		...extra
+	});
+
+	it('reads older costs as running totals per member, restarting when one drops', () => {
+		const chat = {
+			messages: [
+				msg('1', 'a', 1),
+				msg('2', 'b', 0.5),
+				msg('3', 'a', 1.5),
+				msg('4', 'a', 0.25), // a new process
+				msg('5', 'a'), // no result
+				msg('6', 'a', 0.1, { sessionCostUsd: 0.35 }) // already its own cost
+			]
+		};
+		const costs = turnCosts(chat);
+		expect(costs.get('1')).toBeCloseTo(1);
+		expect(costs.get('2')).toBeCloseTo(0.5);
+		expect(costs.get('3')).toBeCloseTo(0.5);
+		expect(costs.get('4')).toBeCloseTo(0.25);
+		expect(costs.has('5')).toBe(false);
+		expect(costs.get('6')).toBeCloseTo(0.1);
+	});
+
+	it('recounts saved threads once on load', () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrx-costs-'));
+		try {
+			const chat = {
+				id: 'c',
+				workspaceId: 'w',
+				title: 'T',
+				status: 'idle',
+				members: [{ ...agent('a'), costUsd: 4 }],
+				leadId: 'a',
+				messages: [msg('1', 'a', 1), msg('2', 'a', 3)],
+				events: []
+			};
+			fs.writeFileSync(
+				path.join(dir, 'state.json'),
+				JSON.stringify({ projects: [], workspaces: [], environments: [], chats: [chat], tasks: [] })
+			);
+			const store = new Store(dir);
+			const [loaded] = store.state.chats;
+			expect(loaded.messages.map((m: { costUsd: number }) => m.costUsd)).toEqual([1, 2]);
+			expect(loaded.messages[1].sessionCostUsd).toBe(3);
+			expect(loaded.members[0].costUsd).toBeCloseTo(3);
+			expect(loaded.turnCosts).toBe(true);
+			store.disk.close();
+			const again = new Store(dir).state.chats[0];
+			expect(again.messages.map((m: { costUsd: number }) => m.costUsd)).toEqual([1, 2]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

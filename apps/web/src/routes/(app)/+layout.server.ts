@@ -7,14 +7,15 @@ import { collabUrl } from '#lib/server/collab.js';
 import { slackConnection, slackUnread } from '#lib/server/slack.js';
 import { conductorAllowed } from '#lib/server/conductor.js';
 
-export const load: LayoutServerLoad = async ({ locals, url, depends }) => {
+export const load: LayoutServerLoad = async ({ locals, url, depends, untrack }) => {
 	depends('app:slack-connected', 'app:slack-unread');
 	const ctx = requireCtx(locals);
-	const [workspaces, members, unread, slack] = await Promise.all([
+	const [workspaces, members, unread, slack, slackHasUnread] = await Promise.all([
 		listWorkspaces(ctx.userId),
 		workspaceMembers(ctx.workspaceId),
 		unreadCount(ctx.userId),
-		slackConnection(ctx.userId)
+		slackConnection(ctx.userId),
+		slackUnread(ctx.userId)
 	]);
 	return {
 		user: {
@@ -38,12 +39,14 @@ export const load: LayoutServerLoad = async ({ locals, url, depends }) => {
 		unread,
 		/** Slack nav entry only shows once Slack is connected */
 		slackConnected: !!slack,
-		slackUnread: slack ? await slackUnread(ctx.userId) : false,
+		slackUnread: slackHasUnread,
 		/** Conductor is a hidden feature: its nav entry only shows behind CONDUCTOR_ALLOWED_EMAILS */
 		conductor: conductorAllowed(ctx.user.email),
 		config: {
 			vapidKey: optionalEnv('PUBLIC_VAPID_KEY') ?? null,
-			collabUrl: collabUrl(url)
+			// Untracked: reading the URL would re-run this load (and its queries) on every navigation.
+			// Only the hostname is used, and it doesn't change between pages.
+			collabUrl: untrack(() => collabUrl(url))
 		}
 	};
 };

@@ -9,6 +9,8 @@ import { commitModelReady, generateCommitMessage } from './commit-message.js';
 // Drafts and pending images survive navigating away from the workbench during this session.
 const drafts = new Map();
 const attachments = new Map(); // chatId → [{ name, type, size, data (base64), url (data: preview, images only) }]
+// The workbench as it was left: coming back renders it at once, then a fresh state replaces it.
+let resume = null; // { state, workspaceId, chatId, tab, files }
 
 export function mountWrx(root, { onSidebar } = {}) {
 	root.innerHTML =
@@ -68,6 +70,19 @@ export function mountWrx(root, { onSidebar } = {}) {
 		diff = null,
 		committing = false,
 		loading = false;
+	// The thread last open in each workspace, so the first state request already carries its
+	// messages instead of a one-line preview that needs a second round trip.
+	let lastChats = {};
+	try {
+		lastChats = JSON.parse(localStorage.getItem('wrx.chats') || '{}') || {};
+	} catch {}
+	function rememberChat(wid, id) {
+		if (lastChats[wid] === id) return;
+		lastChats = { ...lastChats, [wid]: id };
+		try {
+			localStorage.setItem('wrx.chats', JSON.stringify(lastChats));
+		} catch {}
+	}
 	const current = () => state?.workspaces.find((w) => w.id === workspaceId);
 	const project = () => state?.projects.find((p) => p.id === current()?.projectId);
 	const env = () => state?.environments.find((e) => e.id === current()?.environmentId);
@@ -101,6 +116,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	let focusMessage = null;
 	let scrolledMessage = null;
 	async function refresh() {
+		if (!chatId && workspaceId) chatId = lastChats[workspaceId] || null;
 		state = await api(
 			`state?chat=${encodeURIComponent(chatId || '')}&limit=${historyLimits.get(chatId) || HISTORY_PAGE}&message=${encodeURIComponent(focusMessage || '')}`
 		);
@@ -173,11 +189,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 	function chooseWorkspace(id) {
 		stopDictation();
 		workspaceId = id;
-		chatId = null;
+		chatId = lastChats[id] || null;
 		diff = null;
 		tab = 'overview';
 		localStorage.setItem('wrx.workspace', id);
 		render();
+		// Fetch that thread now, so opening Agent chats shows it without a loading placeholder.
+		if (chatId) void refresh().catch(() => {});
 	}
 	// Patches the live DOM toward freshly rendered markup instead of replacing it, so scroll position
 	// (and in-flight scroll momentum), focus, text selection, images and open <details> survive the
@@ -224,6 +242,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const w = current(),
 			p = project();
 		const chats = state.chats.filter((c) => c.workspaceId === w?.id);
+		if (w && chatId && chats.some((c) => c.id === chatId)) rememberChat(w.id, chatId);
 		if (tab !== 'agents' || !chats.length) conversationFullscreen = false;
 		root.classList.toggle('conversation-fullscreen', conversationFullscreen);
 		if (tab !== 'files' || !w) filesFullscreen = false;
@@ -893,7 +912,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	function agentView(chats) {
 		let chat = chats.find((c) => c.id === chatId);
 		if (!chat && chats.length) {
-			chat = chats.at(-1);
+			chat = chats.find((c) => c.id === lastChats[c.workspaceId]) || chats.at(-1);
 			chatId = chat.id;
 		}
 		mentionColors = {
@@ -3529,9 +3548,39 @@ export function mountWrx(root, { onSidebar } = {}) {
 		else render();
 		if (params.get('dialog') === 'environments') actions.environments();
 	}
+	// Reloads in the background what a resumed Files tab shows, keeping it on screen meanwhile.
+	function refreshFiles() {
+		const wid = workspaceId;
+		for (const dir of files.dirs.keys()) loadDir(dir);
+		const file = files.selected;
+		if (!file) return;
+		api(`file?workspaceId=${encodeURIComponent(wid)}&path=${encodeURIComponent(file)}`)
+			.then((preview) => {
+				if (files.workspace === wid && files.selected === file) {
+					files.preview = preview;
+					render();
+				}
+			})
+			.catch(() => {});
+	}
 	async function boot() {
 		const params = new URLSearchParams(location.search);
+		if (resume) {
+			({ state, chatId, tab } = resume);
+			workspaceId = resume.workspaceId ?? workspaceId;
+			// Requests still pending belonged to the last visit; a hidden tree is loaded fresh when shown.
+			Object.assign(files, resume.files, { pending: new Set() });
+			if (tab !== 'files') files.dirs = new Map();
+			resume = null;
+		}
+		const resumed = !!state;
+		if (resumed && tab === 'run') reloadRunner();
+		// Renders the resumed state at once (a deep link in the URL still wins).
 		applyLink(params);
+		// What entering these tabs loads, as a click on the tab would.
+		if (resumed && tab === 'files' && files.workspace === workspaceId) refreshFiles();
+		if (resumed && tab === 'changes') void actions.diff().catch(() => {});
+		if (resumed && tab === 'reviews') void loadExternalReviews().catch(() => {});
 		await refresh();
 		if (params.get('dialog') === 'environments') actions.environments();
 		watch();
@@ -3541,6 +3590,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	});
 	const destroy = () => {
 		destroyed = true;
+		if (state) resume = { state, workspaceId, chatId, tab, files: { ...files } };
 		events?.close();
 		disposeTerminal();
 		stopDictation();

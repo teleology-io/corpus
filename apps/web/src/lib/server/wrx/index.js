@@ -22,6 +22,7 @@ import {
 import { optionalEnv } from '@corpus/db';
 import { searchRank } from '../search-matching.js';
 import { Terminals } from './terminal.js';
+import { hasState } from './state-db.js';
 
 const root = path.resolve(process.env.WRX_DATA || '.wrx');
 const machine = { id: os.hostname(), name: os.hostname() };
@@ -95,8 +96,7 @@ function host(userId) {
  * @returns {import('#lib/types.js').WorkbenchTaskDTO[]}
  */
 export function workbenchTasks(userId) {
-	if (!hosts.has(userId) && !fs.existsSync(path.join(userDirectory(userId), 'state.json')))
-		return [];
+	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return [];
 	const { projects, workspaces, tasks } = host(userId).store.state;
 	return tasks.map((t) => {
 		const w = workspaces.find((x) => x.id === t.workspaceId);
@@ -127,8 +127,7 @@ const githubRepo = (remoteUrl) =>
  */
 export async function workbenchActivity(userId, from, to) {
 	const empty = { threads: [], commits: [], tasks: [] };
-	if (!hosts.has(userId) && !fs.existsSync(path.join(userDirectory(userId), 'state.json')))
-		return empty;
+	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return empty;
 	const { projects, workspaces, chats } = host(userId).store.state;
 	const inWindow = (at) => !!at && at >= from.toISOString() && at < to.toISOString();
 	const label = (wid) => {
@@ -219,8 +218,7 @@ export async function workbenchActivity(userId, from, to) {
  * @returns {import('#lib/types.js').SearchResult[]}
  */
 export function workbenchSearch(userId, query) {
-	if (!hosts.has(userId) && !fs.existsSync(path.join(userDirectory(userId), 'state.json')))
-		return [];
+	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return [];
 	const state = host(userId).store.state;
 	const terms = String(query).toLowerCase().trim().split(/\s+/).filter(Boolean);
 	if (!terms.length) return [];
@@ -954,8 +952,7 @@ export async function conductorStart(
 
 /** Where a Conductor thread stands, or null when it no longer exists. Never changes state. */
 export function conductorChat(userId, chatId) {
-	if (!hosts.has(userId) && !fs.existsSync(path.join(userDirectory(userId), 'state.json')))
-		return null;
+	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return null;
 	const { engine, store } = host(userId);
 	const chat = store.state.chats.find((c) => c.id === chatId);
 	if (!chat) return null;

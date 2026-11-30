@@ -26,6 +26,7 @@ import {
 } from './provision.js';
 import { discoverCommands } from './discover.js';
 import { RepoMemory } from './memory.js';
+import { LEGACY_STATE, StateDb } from './state-db.js';
 import { estimateTokens, factLine, ProjectMemory } from './project-memory.js';
 import {
 	commandLine,
@@ -529,10 +530,15 @@ export class Store {
 	constructor(directory) {
 		this.directory = directory;
 		fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-		this.file = path.join(directory, 'state.json');
-		this.state = fs.existsSync(this.file)
-			? JSON.parse(fs.readFileSync(this.file, 'utf8'))
-			: { projects: [], workspaces: [], environments: [], chats: [], tasks: [] };
+		this.file = path.join(directory, LEGACY_STATE);
+		this.disk = new StateDb(directory);
+		// Older messages changed in place, by chat id -> lowest index; see touch().
+		this.touched = new Map();
+		// Chats written incrementally since their last full comparison; see syncLater().
+		this.unsynced = new Set();
+		const legacy = this.readLegacy();
+		this.state = legacy ??
+			this.disk.load() ?? { projects: [], workspaces: [], environments: [], chats: [], tasks: [] };
 		for (const c of this.state.chats) migrateChat(c);
 		for (const e of this.state.environments)
 			if (e.busy) {
@@ -559,13 +565,68 @@ export class Store {
 				r.error = 'Workbench restarted during this run';
 				r.finishedAt = now();
 			}
-		this.save();
+		this.save({ full: true });
+		// Only once its contents are safely in the database.
+		if (legacy) this.retireLegacy();
 	}
-	save() {
-		const tmp = `${this.file}.tmp`;
-		// Compact: this runs on every flush during a streaming turn, and long threads make it large.
-		fs.writeFileSync(tmp, JSON.stringify(this.state), { mode: 0o600 });
-		fs.renameSync(tmp, this.file);
+	// state.json is what Workbench saved before state.db. It's imported when there's no database yet,
+	// or when it's newer than the database's last save (an older Corpus ran here since, and wrote it).
+	readLegacy() {
+		if (!fs.existsSync(this.file)) return null;
+		const savedAt = this.disk.savedAt();
+		if (savedAt != null && fs.statSync(this.file).mtimeMs <= savedAt) return null;
+		try {
+			return JSON.parse(fs.readFileSync(this.file, 'utf8'));
+		} catch (e) {
+			if (savedAt == null) throw e; // nothing else to load; same as before state.db
+			console.warn(`Workbench: ignoring unreadable ${this.file}: ${e.message}`);
+			return null;
+		}
+	}
+	// Kept beside the database, renamed so it isn't imported again. An earlier backup is never replaced.
+	retireLegacy() {
+		let target = `${this.file}.bak`;
+		if (fs.existsSync(target)) target = `${this.file}.bak-${Date.now()}`;
+		try {
+			fs.renameSync(this.file, target);
+		} catch (e) {
+			// Harmless: it's older than the database now, so it won't be imported again.
+			console.warn(`Workbench: couldn't rename ${this.file}: ${e.message}`);
+		}
+	}
+	// Writes what changed. A streaming turn's flush writes the running message and anything after it,
+	// not the whole thread. `full` compares every message of every thread.
+	save({ full = false } = {}) {
+		const changed = this.disk.write(this.state, { full, touched: this.touched });
+		this.touched.clear();
+		if (full) this.unsynced.clear();
+		else for (const id of changed) this.unsynced.add(id);
+		this.syncLater();
+	}
+	// Call after changing a message that isn't the newest or still running (for example clearing a
+	// paused handoff), so the next save writes it.
+	touch(chat, index = 0) {
+		this.touched.set(chat.id, Math.min(this.touched.get(chat.id) ?? Infinity, index));
+	}
+	// Safety net for an in-place change to an older message that missed touch(): once no thread is
+	// running, the threads that changed are compared in full. Nothing streams then, so the cost of a
+	// long thread doesn't land on a live turn.
+	syncLater() {
+		clearTimeout(this.syncTimer);
+		this.syncTimer = null;
+		if (!this.unsynced.size || this.state.chats.some((c) => this.disk.running(c))) return;
+		this.syncTimer = setTimeout(() => {
+			this.syncTimer = null;
+			for (const id of this.unsynced) this.touched.set(id, 0);
+			this.unsynced.clear();
+			try {
+				this.disk.write(this.state, { touched: this.touched });
+			} catch (e) {
+				console.warn(`Workbench: saving state failed: ${e.message}`);
+			}
+			this.touched.clear();
+		}, STATE_SYNC_MS);
+		this.syncTimer.unref?.();
 	}
 	get(kind, key) {
 		const item = this.state[kind].find((x) => x.id === key);
@@ -574,6 +635,7 @@ export class Store {
 	}
 }
 const CHANGE_FLUSH_MS = 150;
+const STATE_SYNC_MS = 2000;
 export class Engine {
 	constructor(store, publish = () => {}, spawnProcess = spawn) {
 		this.store = store;
@@ -1291,6 +1353,7 @@ export class Engine {
 						if (m) this.enqueue(chat, m, pause.paused.hops, pause.paused.by);
 					}
 				delete pause.paused;
+				this.store.touch(chat, i);
 			}
 		}
 		this.changed();
@@ -1553,7 +1616,11 @@ export class Engine {
 			if (images.length) msg.images = images;
 			if (files.length) msg.files = files;
 		}
-		for (const m of chat.messages) delete m.paused;
+		chat.messages.forEach((m, i) => {
+			if (!m.paused) return;
+			delete m.paused;
+			this.store.touch(chat, i);
+		});
 		chat.messages.push(msg);
 		chat.error = null;
 		const targets = this.route(chat, text, null);

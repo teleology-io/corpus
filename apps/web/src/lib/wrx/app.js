@@ -1356,8 +1356,24 @@ export function mountWrx(root, { onSidebar } = {}) {
 		query: '',
 		results: null,
 		source: false,
-		line: null
+		line: null,
+		// Which checkout is shown: '' is the workspace itself. `pick` is what the user chose in the
+		// picker: { thread } follows that thread's checkout (the one it last edited a file in),
+		// { root } pins a checkout, null follows the open conversation.
+		root: '',
+		pick: null,
+		rootMenu: false,
+		roots: null,
+		threads: null,
+		rootsKey: null,
+		rootsWorkspace: null
 	};
+	// Files requests and state are scoped to a workspace and one of its checkouts.
+	const fileScope = () => `${workspaceId}|${files.root}`;
+	const fileQuery = () =>
+		`workspaceId=${encodeURIComponent(workspaceId)}${files.root ? `&root=${encodeURIComponent(files.root)}` : ''}`;
+	// A path as an agent can use it: relative inside the workspace, absolute in another checkout.
+	const agentPath = (file) => (files.root ? `${files.root}/${file}` : file);
 	const bytes = (n) =>
 		n == null
 			? ''
@@ -1367,17 +1383,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 					? `${(n / 1024).toFixed(1)} KB`
 					: `${(n / 1048576).toFixed(1)} MB`;
 	const rawUrl = (file) =>
-		`/api/wrx/workspace-file/${encodeURIComponent(workspaceId)}?path=${encodeURIComponent(file)}`;
+		`/api/wrx/workspace-file/${encodeURIComponent(workspaceId)}?path=${encodeURIComponent(file)}${files.root ? `&root=${encodeURIComponent(files.root)}` : ''}`;
 	const kindIcon = (kind) =>
 		({ image: 'image', audio: 'music', video: 'film', pdf: 'file' })[kind] || 'file';
 	async function loadDir(dir) {
 		if (files.pending.has(dir)) return;
 		files.pending.add(dir);
-		const wid = workspaceId;
+		const wid = fileScope();
 		try {
-			const listing = await api(
-				`files?workspaceId=${encodeURIComponent(wid)}&path=${encodeURIComponent(dir)}`
-			);
+			const listing = await api(`files?${fileQuery()}&path=${encodeURIComponent(dir)}`);
 			if (files.workspace === wid) files.dirs.set(dir, listing);
 		} catch (e) {
 			if (files.workspace === wid)
@@ -1387,11 +1401,23 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (tab === 'files') render();
 		}
 	}
-	// Files state belongs to one workspace; switching workspaces starts it fresh.
+	// Files state belongs to one checkout of one workspace; switching either starts it fresh.
 	function syncFiles() {
-		if (files.workspace !== workspaceId)
+		if (files.rootsWorkspace !== workspaceId)
 			Object.assign(files, {
-				workspace: workspaceId,
+				rootsWorkspace: workspaceId,
+				root: '',
+				pick: null,
+				roots: null,
+				threads: null,
+				rootsKey: null
+			});
+		if (files.rootsKey !== workspaceId) void loadRoots();
+		// After this render: switching checkouts renders again.
+		else queueMicrotask(followThread);
+		if (files.workspace !== fileScope())
+			Object.assign(files, {
+				workspace: fileScope(),
 				dirs: new Map(),
 				pending: new Set(),
 				open: new Set(),
@@ -1402,9 +1428,44 @@ export function mountWrx(root, { onSidebar } = {}) {
 				line: null
 			});
 	}
+	// The checkouts Files can show, and the threads of the workspace with the checkout each works in.
+	async function loadRoots() {
+		const key = workspaceId;
+		files.rootsKey = key;
+		try {
+			const r = await api(`file-roots?workspaceId=${encodeURIComponent(key)}`);
+			if (files.rootsKey !== key) return;
+			files.roots = r.roots;
+			files.threads = r.threads;
+			if (!followThread() && tab === 'files') render();
+		} catch {
+			// Leaves the picker hidden; the workspace still browses.
+		}
+	}
+	// The thread Files is showing: the one picked, else the open conversation.
+	const filesThread = () => (files.pick?.root != null ? null : files.pick?.thread || chatId);
+	// Moves to the followed thread's checkout; true when that changed what's shown.
+	function followThread() {
+		const id = filesThread();
+		if (!id || !files.roots) return false;
+		const active = files.threads?.find((t) => t.id === id)?.active;
+		const root = !active || active === files.roots[0]?.path ? '' : active;
+		if (root === files.root) return false;
+		setRoot(root);
+		return true;
+	}
+	function setRoot(root) {
+		const keep = files.selected;
+		files.root = root;
+		syncFiles();
+		if (tab !== 'files') return;
+		// The same file usually exists in the other checkout too.
+		if (keep) void openFile(keep);
+		else render();
+	}
 	// Resolves true when the file loaded. A `line` shows text as source, highlighted and centred.
 	async function openFile(file, line = null) {
-		const wid = workspaceId;
+		const wid = fileScope();
 		files.selected = file;
 		files.preview = { path: file, loading: true };
 		files.source = !!line;
@@ -1419,9 +1480,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 		let ok = false;
 		try {
-			const preview = await api(
-				`file?workspaceId=${encodeURIComponent(wid)}&path=${encodeURIComponent(file)}`
-			);
+			const preview = await api(`file?${fileQuery()}&path=${encodeURIComponent(file)}`);
 			if (files.workspace === wid && files.selected === file) files.preview = preview;
 			ok = true;
 		} catch (e) {
@@ -1441,13 +1500,26 @@ export function mountWrx(root, { onSidebar } = {}) {
 		tab = 'files';
 		files.query = '';
 		files.results = null;
+		// An absolute path into one of the workspace's checkouts opens in that checkout.
+		if (file.startsWith('/')) {
+			const hit = (files.roots || [])
+				.filter((r) => file.startsWith(`${r.path}/`))
+				.sort((a, b) => b.path.length - a.path.length)[0];
+			if (hit) {
+				const next = hit === files.roots[0] ? '' : hit.path;
+				if (next !== files.root) {
+					files.pick = { root: next };
+					files.root = next;
+					syncFiles();
+				}
+				file = file.slice(hit.path.length + 1);
+			}
+		}
 		if (file.includes('/') && (await openFile(file, line))) return;
 		if (!file.includes('/')) render();
-		const wid = workspaceId;
-		const results = await api(
-			`file-search?workspaceId=${encodeURIComponent(wid)}&q=${encodeURIComponent(file)}`
-		);
-		if (workspaceId !== wid || tab !== 'files') return;
+		const wid = fileScope();
+		const results = await api(`file-search?${fileQuery()}&q=${encodeURIComponent(file)}`);
+		if (fileScope() !== wid || tab !== 'files') return;
 		const matches = results.filter((r) => r.path === file || r.path.endsWith(`/${file}`));
 		if (matches.length === 1) return void (await openFile(matches[0].path, line));
 		if (!matches.length) {
@@ -1526,7 +1598,43 @@ export function mountWrx(root, { onSidebar } = {}) {
 						.join('')
 				: '<p class="tree-note">No matching files</p>'
 			: treeView('');
-		return `<div class="file-tree"><div class="panel-heading"><h3>${icon('folder')}Files</h3><div class="file-tree-actions"><button class="square files-fullscreen-toggle" data-action="files-fullscreen" aria-label="${filesFullscreen ? 'Minimize file browser' : 'Expand file browser to full screen'}" aria-pressed="${filesFullscreen}" title="${filesFullscreen ? 'Return to normal view' : 'Full screen'}">${icon(filesFullscreen ? 'minimize' : 'expand')}</button><button class="square" data-action="files-refresh" aria-label="Refresh files" title="Refresh">${icon('refresh')}</button></div></div><label class="file-find">${icon('search')}<input id="${queryId}" class="file-query" type="search" placeholder="Go to file…" value="${esc(files.query)}" autocomplete="off" spellcheck="false" aria-label="Go to file"></label><div class="tree" role="tree" aria-label="Workspace files">${list}</div></div>`;
+		return `<div class="file-tree"><div class="panel-heading"><h3>${icon('folder')}Files</h3><div class="file-tree-actions"><button class="square files-fullscreen-toggle" data-action="files-fullscreen" aria-label="${filesFullscreen ? 'Minimize file browser' : 'Expand file browser to full screen'}" aria-pressed="${filesFullscreen}" title="${filesFullscreen ? 'Return to normal view' : 'Full screen'}">${icon(filesFullscreen ? 'minimize' : 'expand')}</button><button class="square" data-action="files-refresh" aria-label="Refresh files" title="Refresh">${icon('refresh')}</button></div></div><label class="file-find">${icon('search')}<input id="${queryId}" class="file-query" type="search" placeholder="Go to file…" value="${esc(files.query)}" autocomplete="off" spellcheck="false" aria-label="Go to file"></label><div class="tree" role="tree" aria-label="Workspace files">${list}</div>${rootBar()}</div>`;
+	}
+	// Always at the bottom of the explorer: the folder being browsed, styled like the workspace path
+	// in the header. Clicking it opens a picker of the workspace's threads (each with the checkout it
+	// works in) and its checkouts, to pin one.
+	function rootBar() {
+		const { roots, threads } = files;
+		const w = current();
+		const here = files.root || w?.path || '';
+		const label = (p) => {
+			const x = roots?.find((y) => y.path === p);
+			return `${(!project()?.folder && x?.branch) || p.split('/').pop()}${x?.workspace ? ' · workspace' : x?.extra ? ' · extra repo' : ''}`;
+		};
+		const followed = filesThread();
+		const menu = !files.rootMenu
+			? ''
+			: `<div class="file-root-menu" role="menu">${
+					threads?.length
+						? `<div class="file-root-group">Thread</div>${threads
+								.map(
+									(t) =>
+										`<button type="button" role="menuitemradio" aria-checked="${t.id === followed}" data-file-root="t:${esc(t.id)}" title="${esc(t.active)}"><span>${esc(t.title)}${t.id === chatId ? ' <em>open</em>' : ''}</span><small>${esc(label(t.active))}</small></button>`
+								)
+								.join('')}`
+						: ''
+				}${
+					roots?.length > 1
+						? `<div class="file-root-group">Checkout</div>${roots
+								.map(
+									(x, i) =>
+										`<button type="button" role="menuitemradio" aria-checked="${!followed && x.path === here}" data-file-root="r:${esc(i ? x.path : '')}" title="${esc(x.path)}"><span>${esc(label(x.path))}</span><small>${esc(x.path)}</small></button>`
+								)
+								.join('')}`
+						: ''
+				}</div>`;
+		const thread = threads?.find((t) => t.id === followed);
+		return `<div class="file-root">${menu}<button type="button" class="file-root-path" data-root-menu aria-haspopup="menu" aria-expanded="${!!files.rootMenu}" title="${esc(`${here}${thread ? `\nFollowing: ${thread.title}` : ''}\nClick to change`)}"><code>&lrm;${esc(here)}&lrm;</code>${icon('chevron')}</button></div>`;
 	}
 	function filesView() {
 		syncFiles();
@@ -1542,12 +1650,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 			files.results = null;
 			return render();
 		}
-		const wid = workspaceId;
+		const wid = fileScope();
+		const query = fileQuery();
 		fileSearchTimer = setTimeout(async () => {
 			try {
-				const results = await api(
-					`file-search?workspaceId=${encodeURIComponent(wid)}&q=${encodeURIComponent(q)}`
-				);
+				const results = await api(`file-search?${query}&q=${encodeURIComponent(q)}`);
 				if (files.workspace === wid && files.query === q) {
 					files.results = results;
 					render();
@@ -2828,6 +2935,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		'auto-handoff-on': () => setAutoHandoff(true),
 		dictate: () => toggleDictation(),
 		'files-refresh': () => {
+			files.rootsKey = null;
 			files.dirs = new Map();
 			files.results = null;
 			files.query = '';
@@ -2839,7 +2947,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			render();
 		},
 		'copy-file-path': async () => {
-			await navigator.clipboard.writeText(files.preview.path);
+			await navigator.clipboard.writeText(agentPath(files.preview.path));
 			toast('Path copied');
 		},
 		'mention-file': () => {
@@ -2848,7 +2956,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			const draft = drafts.get(chatId) || '';
 			drafts.set(
 				chatId,
-				`${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}\`${files.preview.path}\` `
+				`${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}\`${agentPath(files.preview.path)}\` `
 			);
 			tab = 'agents';
 			render();
@@ -3035,8 +3143,32 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const head = event.target.closest('[data-review-head]');
 		if (!target && head && !event.target.closest('a'))
 			return toggleReviewCard(head.dataset.reviewHead);
+		// The Files path picker closes on any click outside it.
+		if (files.rootMenu && !event.target.closest('.file-root')) {
+			files.rootMenu = false;
+			render();
+		}
 		if (!target) return;
 		try {
+			if ('rootMenu' in target.dataset) {
+				files.rootMenu = !files.rootMenu;
+				if (files.rootMenu) files.rootsKey = null;
+				return render();
+			}
+			if (target.dataset.fileRoot != null) {
+				files.rootMenu = false;
+				const v = target.dataset.fileRoot;
+				if (v.startsWith('t:')) {
+					const id = v.slice(2);
+					// The open conversation is followed by default, so it keeps following when you switch.
+					files.pick = id === chatId ? null : { thread: id };
+					if (!followThread()) render();
+				} else {
+					files.pick = { root: v.slice(2) };
+					setRoot(v.slice(2));
+				}
+				return;
+			}
 			if (target.dataset.action) await actions[target.dataset.action]?.();
 			if (target.dataset.workspace) chooseWorkspace(target.dataset.workspace);
 			if (target.dataset.dir !== undefined) {
@@ -3073,6 +3205,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (target.dataset.tab) {
 				tab = target.dataset.tab;
 				if (tab === 'run') reloadRunner();
+				if (tab === 'files') files.rootsKey = null;
 				render();
 				if (tab === 'changes') await actions.diff();
 				if (tab === 'reviews') await loadExternalReviews();
@@ -3550,11 +3683,12 @@ export function mountWrx(root, { onSidebar } = {}) {
 	}
 	// Reloads in the background what a resumed Files tab shows, keeping it on screen meanwhile.
 	function refreshFiles() {
-		const wid = workspaceId;
+		const wid = fileScope();
+		files.rootsKey = null;
 		for (const dir of files.dirs.keys()) loadDir(dir);
 		const file = files.selected;
 		if (!file) return;
-		api(`file?workspaceId=${encodeURIComponent(wid)}&path=${encodeURIComponent(file)}`)
+		api(`file?${fileQuery()}&path=${encodeURIComponent(file)}`)
 			.then((preview) => {
 				if (files.workspace === wid && files.selected === file) {
 					files.preview = preview;
@@ -3578,7 +3712,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		// Renders the resumed state at once (a deep link in the URL still wins).
 		applyLink(params);
 		// What entering these tabs loads, as a click on the tab would.
-		if (resumed && tab === 'files' && files.workspace === workspaceId) refreshFiles();
+		if (resumed && tab === 'files' && files.workspace === fileScope()) refreshFiles();
 		if (resumed && tab === 'changes') void actions.diff().catch(() => {});
 		if (resumed && tab === 'reviews') void loadExternalReviews().catch(() => {});
 		await refresh();

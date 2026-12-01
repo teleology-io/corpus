@@ -3377,6 +3377,106 @@ html.dark .wrx .terminal-slot {
 	color: var(--muted);
 	flex-shrink: 0;
 }
+.wrx .file-root {
+	position: relative;
+	flex-shrink: 0;
+	border-top: 1px solid var(--border);
+}
+.wrx .file-root-path {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+	padding: 8px 12px;
+	background: none;
+	border: 0;
+	border-radius: 0;
+	color: var(--muted);
+	text-align: left;
+	cursor: pointer;
+}
+.wrx .file-root-path:hover {
+	background: var(--bg-hover);
+}
+.wrx .file-root-path code {
+	flex: 1;
+	min-width: 0;
+	font-family: monospace;
+	font-size: 10px;
+	background: none;
+	padding: 0;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	/* The end of a path is the part that tells checkouts apart. */
+	direction: rtl;
+	text-align: left;
+	text-overflow: ellipsis;
+}
+.wrx .file-root-path > .icon:last-child {
+	width: 12px;
+	height: 12px;
+	flex-shrink: 0;
+	transform: rotate(-90deg);
+}
+.wrx .file-root-menu {
+	position: absolute;
+	left: 8px;
+	right: 8px;
+	bottom: calc(100% + 4px);
+	max-height: 60vh;
+	overflow: auto;
+	padding: 4px;
+	background: var(--bg-raised);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+	z-index: 5;
+}
+.wrx .file-root-group {
+	padding: 6px 8px 4px;
+	font-size: 10px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+.wrx .file-root-menu button {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	width: 100%;
+	padding: 6px 8px;
+	background: none;
+	border: 0;
+	border-radius: 5px;
+	text-align: left;
+	color: var(--foreground);
+	font-size: 12px;
+	cursor: pointer;
+}
+.wrx .file-root-menu button:hover,
+.wrx .file-root-menu button[aria-checked='true'] {
+	background: var(--bg-hover);
+}
+.wrx .file-root-menu button > * {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wrx .file-root-menu small {
+	font-family: monospace;
+	font-size: 10px;
+	color: var(--muted);
+}
+.wrx .file-root-menu em {
+	font-style: normal;
+	font-size: 10px;
+	color: var(--muted);
+	margin-left: 4px;
+}
 .wrx .file-find:focus-within {
 	border-color: var(--border-focused);
 	background: var(--background);

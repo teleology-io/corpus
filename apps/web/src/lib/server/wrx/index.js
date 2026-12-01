@@ -465,7 +465,7 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			try {
 				return serveRaw(
 					request,
-					store.get('workspaces', raw[1]).path,
+					await engine.fileRoot(raw[1], url.searchParams.get('root')),
 					url.searchParams.get('path') || ''
 				);
 			} catch (error) {
@@ -559,7 +559,10 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				return json(
 					200,
 					await listDirectory(
-						store.get('workspaces', url.searchParams.get('workspaceId')).path,
+						await engine.fileRoot(
+							url.searchParams.get('workspaceId'),
+							url.searchParams.get('root')
+						),
 						url.searchParams.get('path') || ''
 					)
 				);
@@ -567,7 +570,10 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				return json(
 					200,
 					readFilePreview(
-						store.get('workspaces', url.searchParams.get('workspaceId')).path,
+						await engine.fileRoot(
+							url.searchParams.get('workspaceId'),
+							url.searchParams.get('root')
+						),
 						url.searchParams.get('path') || ''
 					)
 				);
@@ -575,9 +581,17 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				return json(
 					200,
 					await searchFiles(
-						store.get('workspaces', url.searchParams.get('workspaceId')).path,
+						await engine.fileRoot(
+							url.searchParams.get('workspaceId'),
+							url.searchParams.get('root')
+						),
 						url.searchParams.get('q')
 					)
+				);
+			if (route === 'file-roots')
+				return json(
+					200,
+					await engine.fileRoots(url.searchParams.get('workspaceId'), url.searchParams.get('chat'))
 				);
 			if (route === 'diff')
 				return json(200, await engine.diff(url.searchParams.get('workspaceId')));

@@ -237,6 +237,29 @@ export function toolSummary(name, input = {}, root = '') {
 		.replace(/\s+/g, ' ')
 		.slice(0, 200);
 }
+// The file an editing tool call writes, as the agent gave it; null for other tools.
+export function editedPath(name, input = {}) {
+	if (Array.isArray(input?.changes))
+		return input.changes[0]?.path ? String(input.changes[0].path) : null;
+	if (!/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(name)) return null;
+	const p = input?.file_path ?? input?.notebook_path;
+	return p ? String(p) : null;
+}
+// The checkout (longest matching root) that holds the file an agent edited last in a thread.
+export function activeRoot(messages = [], roots = []) {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const blocks = messages[i].blocks || [];
+		for (let j = blocks.length - 1; j >= 0; j--) {
+			const p = blocks[j].kind === 'tool' && blocks[j].path;
+			if (!p) continue;
+			const hit = roots
+				.filter((r) => p === r || p.startsWith(`${r}/`))
+				.sort((a, b) => b.length - a.length)[0];
+			if (hit) return hit;
+		}
+	}
+	return null;
+}
 export function toolDetail(name, input = {}) {
 	if (!input || typeof input !== 'object') return '';
 	const lines = (prefix, text) =>
@@ -1238,6 +1261,56 @@ export class Engine {
 		]);
 		return { status, diff, log };
 	}
+	// Checkouts the Files tab can show for a workspace: the workspace itself, every other worktree of
+	// its repository (agents often add their own) and the extra repositories of its threads. `active`
+	// is the one the given thread last edited a file in, so Files can follow the agents; `threads` gives
+	// that for every thread of the workspace.
+	async fileRoots(workspaceId, chatId = null) {
+		const w = this.store.get('workspaces', workspaceId);
+		const roots = [{ path: w.path, branch: w.branch || '', workspace: true }];
+		const seen = new Set([w.path]);
+		const add = (r) => {
+			if (!r.path || seen.has(r.path)) return;
+			seen.add(r.path);
+			roots.push(r);
+		};
+		for (const t of await this.worktreeList(w.path)) add(t);
+		const chats = this.store.state.chats.filter((c) => c.workspaceId === w.id);
+		for (const c of chats)
+			for (const d of c.extraDirs || []) add({ path: d, branch: '', extra: true });
+		const paths = roots.map((r) => r.path);
+		// Each thread with the checkout it last edited a file in, newest thread first.
+		const threads = chats
+			.map((c) => ({ id: c.id, title: c.title, active: activeRoot(c.messages, paths) || w.path }))
+			.reverse();
+		const active = threads.find((t) => t.id === chatId)?.active || w.path;
+		return { roots, threads, active };
+	}
+	// A root the file routes may read from; only the workspace's own checkouts qualify.
+	async fileRoot(workspaceId, root) {
+		const w = this.store.get('workspaces', workspaceId);
+		if (!root || root === w.path) return w.path;
+		const { roots } = await this.fileRoots(workspaceId);
+		if (!roots.some((r) => r.path === root)) throw new Error('Not a checkout of this workspace');
+		return root;
+	}
+	// `git worktree list`, cached briefly since every Files request checks its root against it.
+	async worktreeList(dir) {
+		this.worktreeCache ??= new Map();
+		const hit = this.worktreeCache.get(dir);
+		if (hit && Date.now() - hit.at < 10000) return hit.list;
+		const out = await command('git', ['-C', dir, 'worktree', 'list', '--porcelain']).catch(
+			() => ''
+		);
+		const list = [];
+		for (const entry of out.split('\n\n')) {
+			const p = entry.match(/^worktree (.+)$/m)?.[1];
+			if (p && !/^prunable/m.test(entry))
+				list.push({ path: p, branch: entry.match(/^branch refs\/heads\/(.+)$/m)?.[1] || '' });
+		}
+		this.worktreeCache.set(dir, { at: Date.now(), list });
+		return list;
+	}
 	// What the commit message writer reads: the diff, plus the top of each untracked file, which
 	// `git diff HEAD` leaves out even though the commit will include it.
 	async commitContext(workspaceId) {
@@ -1903,6 +1976,9 @@ export class Engine {
 					detail: toolDetail(name, input),
 					status: 'running'
 				});
+				const edited = editedPath(name, input);
+				// Absolute, so Files can tell which checkout the agent is working in.
+				if (edited) b.path = path.resolve(w.path, edited);
 				tools.set(key, b);
 			}
 			return b;

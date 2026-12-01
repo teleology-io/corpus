@@ -1772,6 +1772,11 @@ export class Engine {
 		].join('\n');
 		const history = this.unseen(chat, member).filter((m) => m.text || m.role !== 'agent');
 		const transcript = promptTranscript(chat, history);
+		// Older thread messages are a tool call away when the agent has Corpus tools.
+		const olderHint =
+			this.mcpUrl && chat.corpusTools !== false
+				? 'if you need a detail from them, search with thread_search, then ask @you'
+				: 'ask @you if a detail you need is missing';
 		// What the facts are ranked against: the thread's title and what the human wrote most recently.
 		const memoryQuery = first
 			? [
@@ -1805,7 +1810,10 @@ export class Engine {
 				? this.memoryContext(w, memoryQuery, this.mcpUrl && chat.corpusTools !== false, member)
 				: '',
 			first && chat.summary
-				? `Summary of the thread so far (older messages are not shown; ask @you if a detail you need is missing):\n${chat.summary}`
+				? `Summary of the thread so far (older messages are not shown; ${olderHint}):\n${chat.summary}`
+				: '',
+			first && !chat.summary && history.length < chat.messages.length - 1
+				? `Older messages are not shown; ${olderHint}.`
 				: '',
 			transcript
 				? `${first ? (chat.summary ? 'Latest thread messages' : 'Recent thread messages') : 'New thread messages since your last turn'}:\n${transcript}`

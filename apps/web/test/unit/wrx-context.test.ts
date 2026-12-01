@@ -258,6 +258,14 @@ describe('workbench agent context', () => {
 		expect(run.prompt).not.toContain('old message 10');
 	});
 
+	it('points a fresh session at thread_search when it has Corpus tools', () => {
+		const chat = longThread();
+		Object.assign(chat, { summary: '- Goal: older work', summaryUpTo: 30, summaryTriedAt: 41 });
+		engine.mcpUrl = 'http://localhost:2222/api/mcp' as never;
+		engine.turn('c', '@b hello');
+		expect(children[0].prompt).toContain('search with thread_search');
+	});
+
 	it('fills a fresh start with older messages only while they fit the transcript budget', () => {
 		const chat = longThread();
 		for (const m of chat.messages.slice(0, 30)) m.text = `${m.text} ${'x'.repeat(3000)}`;

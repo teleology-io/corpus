@@ -19,6 +19,7 @@ import { agentForToken, knownProjects, spawnThread } from '../wrx/index.js';
 import { noteDocument } from './note-doc.js';
 import { memory } from './memory-tools.js';
 import { repo } from './repo-tools.js';
+import { thread } from './thread-tools.js';
 import { tool as define, type Tool } from './protocol.js';
 
 export interface AgentCtx extends Ctx {
@@ -261,6 +262,7 @@ const conductor: Tool<AgentCtx>[] = [
 export const toolsFor = (email: string, { memory: withMemory = true } = {}) => [
 	...base,
 	...repo,
+	...thread,
 	...(withMemory ? memory : []),
 	...(conductorAllowed(email) ? conductor : [])
 ];

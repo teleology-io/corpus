@@ -897,6 +897,13 @@
 	font-size: 10px;
 	color: var(--muted);
 }
+/* Every thread is listed; past about five and a half rows the list scrolls, the cut-off row hinting
+   there's more. */
+.wrx .chat-rows {
+	max-height: 380px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
 .wrx .chat-row {
 	width: 100%;
 	justify-content: flex-start;

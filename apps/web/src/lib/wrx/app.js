@@ -345,7 +345,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 				? `<div class="chat-rows">${chats
 						.slice()
 						.reverse()
-						.slice(0, 5)
 						.map(
 							(c) =>
 								`<button class="chat-row" data-chat="${c.id}"><span class="avatar-stack">${c.members.slice(0, 3).map(avatar).join('')}</span><div><b>${esc(c.title)}</b><small>${c.members.map((m) => `@${esc(m.handle)}`).join(' ')}</small></div>${badge(c.status, c.status === 'running' ? 'green' : '')}${icon('chevron')}</button>`

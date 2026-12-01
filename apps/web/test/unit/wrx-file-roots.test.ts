@@ -31,4 +31,20 @@ describe('activeRoot', () => {
 		expect(activeRoot([msg('/repository/x.js')], roots)).toBeNull();
 		expect(activeRoot([], roots)).toBeNull();
 	});
+	it('reads older edit blocks, which kept the path only in the summary', () => {
+		const old = { blocks: [{ kind: 'tool', name: 'Edit', summary: '/wt/feature/b.js' }] };
+		expect(activeRoot([old], roots)).toBe('/wt/feature');
+		const rel = { blocks: [{ kind: 'tool', name: 'Edit', summary: 'src/b.js' }] };
+		expect(activeRoot([rel], roots)).toBeNull();
+	});
+	it('falls back to the checkout tool calls last named', () => {
+		const bash = (cmd) => ({ kind: 'tool', name: 'Bash', summary: cmd });
+		expect(activeRoot([{ blocks: [bash('cd /wt/feature && pnpm test')] }], roots)).toBe(
+			'/wt/feature'
+		);
+		expect(activeRoot([{ blocks: [bash('git -C /wt/feature-two log')] }], roots)).toBeNull();
+		// An edit beats a newer mention, such as reading the main checkout for comparison.
+		const messages = [msg('/wt/feature/b.js'), { blocks: [bash('cat /repo/a.js')] }];
+		expect(activeRoot(messages, roots)).toBe('/wt/feature');
+	});
 });

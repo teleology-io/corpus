@@ -245,20 +245,34 @@ export function editedPath(name, input = {}) {
 	const p = input?.file_path ?? input?.notebook_path;
 	return p ? String(p) : null;
 }
-// The checkout (longest matching root) that holds the file an agent edited last in a thread.
+// The checkout an agent in a thread is working in: the one holding the file it edited last, else
+// the one its tool calls last named (a Bash `cd`, a Read or Grep path). Threads from before edits
+// recorded `path` still work, since summaries keep paths outside the workspace absolute.
+const EDIT_TOOL = /^(Edit|MultiEdit|Write|NotebookEdit)$/;
 export function activeRoot(messages = [], roots = []) {
+	const sorted = [...roots].sort((a, b) => b.length - a.length);
+	const within = (p) => sorted.find((r) => p === r || p.startsWith(`${r}/`));
+	// A root named anywhere in free text such as a shell command, ending at a path boundary.
+	const named = (text) =>
+		sorted.find((r) => {
+			for (let i = text.indexOf(r); i >= 0; i = text.indexOf(r, i + 1))
+				if (!text[i + r.length] || /[/\s'"`;:)]/.test(text[i + r.length])) return true;
+			return false;
+		});
+	let mentioned = null;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const blocks = messages[i].blocks || [];
 		for (let j = blocks.length - 1; j >= 0; j--) {
-			const p = blocks[j].kind === 'tool' && blocks[j].path;
-			if (!p) continue;
-			const hit = roots
-				.filter((r) => p === r || p.startsWith(`${r}/`))
-				.sort((a, b) => b.length - a.length)[0];
+			const b = blocks[j];
+			if (b.kind !== 'tool') continue;
+			const edited =
+				b.path || (EDIT_TOOL.test(b.name) && String(b.summary || '').startsWith('/') && b.summary);
+			const hit = edited && within(edited);
 			if (hit) return hit;
+			if (!mentioned && b.summary) mentioned = named(String(b.summary)) || null;
 		}
 	}
-	return null;
+	return mentioned;
 }
 export function toolDetail(name, input = {}) {
 	if (!input || typeof input !== 'object') return '';

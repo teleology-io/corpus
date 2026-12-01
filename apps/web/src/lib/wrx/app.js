@@ -295,6 +295,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		// Another workspace's terminal isn't shown; its shell keeps running on the server.
 		if (terminal.workspace && terminal.workspace !== workspaceId) disposeTerminal();
 		mountTerminal();
+		mountEditor();
 		// On narrow screens the tab strip scrolls sideways; bring the active tab into view only when the
 		// tab (or workspace) changes, so live refreshes never yank the strip around. Only scrollLeft is
 		// touched, so the page itself never scrolls.
@@ -1363,6 +1364,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 		root: '',
 		pick: null,
 		rootMenu: false,
+		// { path, hash, dirty, saving } while a file is open in the editor.
+		edit: null,
+		// { anchor, start, end }: lines picked in the code view for a comment.
+		comment: null,
 		roots: null,
 		threads: null,
 		rootsKey: null,
@@ -1415,6 +1420,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (files.rootsKey !== workspaceId) void loadRoots();
 		// After this render: switching checkouts renders again.
 		else queueMicrotask(followThread);
+		if (files.workspace !== fileScope()) {
+			stopEdit();
+			files.comment = null;
+		}
 		if (files.workspace !== fileScope())
 			Object.assign(files, {
 				workspace: fileScope(),
@@ -1447,7 +1456,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 	// Moves to the followed thread's checkout; true when that changed what's shown.
 	function followThread() {
 		const id = filesThread();
-		if (!id || !files.roots) return false;
+		// Never switch checkouts under open edits.
+		if (!id || !files.roots || files.edit) return false;
 		const active = files.threads?.find((t) => t.id === id)?.active;
 		const root = !active || active === files.roots[0]?.path ? '' : active;
 		if (root === files.root) return false;
@@ -1465,6 +1475,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 	}
 	// Resolves true when the file loaded. A `line` shows text as source, highlighted and centred.
 	async function openFile(file, line = null) {
+		if (files.edit && !leaveEdit()) return false;
+		files.comment = null;
 		const wid = fileScope();
 		files.selected = file;
 		files.preview = { path: file, loading: true };
@@ -1552,13 +1564,166 @@ export function mountWrx(root, { onSidebar } = {}) {
 			'<p class="tree-note">Empty folder</p>'
 		);
 	}
+	// ─── Files: inline editing (CodeMirror, loaded on first use) ──────────────────
+	// The editor's DOM lives outside the rendered HTML, in `editor.host`, and is moved into
+	// #editor-slot after each render (a data-keep element), like the terminal.
+	let editor = { view: null, host: null };
+	const editable = (p) => p?.kind === 'text' && !p.truncated && !!p.hash;
+	async function startEdit() {
+		const p = files.preview;
+		if (!editable(p)) return;
+		const e = { path: p.path, hash: p.hash, dirty: false, saving: false };
+		files.edit = e;
+		files.comment = null;
+		render();
+		const [cm, { keymap }, { Compartment }, { languages }, language, { oneDarkHighlightStyle }] =
+			await Promise.all([
+				import('codemirror'),
+				import('@codemirror/view'),
+				import('@codemirror/state'),
+				import('@codemirror/language-data'),
+				import('@codemirror/language'),
+				import('@codemirror/theme-one-dark')
+			]);
+		if (files.edit !== e) return;
+		const { EditorView, basicSetup } = cm;
+		const dark = document.documentElement.classList.contains('dark');
+		const lang = new Compartment();
+		const host = document.createElement('div');
+		host.className = 'editor-host';
+		const view = new EditorView({
+			parent: host,
+			doc: p.text,
+			extensions: [
+				// Ahead of basicSetup, so ⌘S saves instead of the browser's "Save page".
+				keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => (void saveEdit(), true) }]),
+				basicSetup,
+				lang.of([]),
+				dark ? language.syntaxHighlighting(oneDarkHighlightStyle) : [],
+				EditorView.theme(
+					{
+						'&': { height: '100%', fontSize: '12px', backgroundColor: 'transparent' },
+						'&.cm-focused': { outline: 'none' },
+						'.cm-scroller': { fontFamily: "'SFMono-Regular', Menlo, monospace", lineHeight: '1.6' },
+						'.cm-gutters': {
+							backgroundColor: 'transparent',
+							color: 'var(--muted)',
+							border: 'none'
+						},
+						'.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--bg-hover)' },
+						'.cm-content': { caretColor: 'var(--foreground)' },
+						'.cm-cursor': { borderLeftColor: 'var(--foreground)' },
+						'&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': {
+							backgroundColor: 'var(--accent-dim)'
+						}
+					},
+					{ dark }
+				),
+				EditorView.updateListener.of((u) => {
+					if (!u.docChanged || e.dirty) return;
+					e.dirty = true;
+					render();
+				})
+			]
+		});
+		editor = { view, host };
+		mountEditor();
+		view.focus();
+		language.LanguageDescription.matchFilename(languages, p.name)
+			?.load()
+			.then((support) => {
+				if (editor.view === view) view.dispatch({ effects: lang.reconfigure(support) });
+			})
+			.catch(() => {});
+	}
+	function mountEditor() {
+		const slot = $('#editor-slot');
+		if (slot && editor.host && editor.host.parentNode !== slot) slot.replaceChildren(editor.host);
+	}
+	function stopEdit() {
+		editor.view?.destroy();
+		editor.host?.remove();
+		editor = { view: null, host: null };
+		files.edit = null;
+	}
+	// True when it's fine to drop the editor: no edits, or the user agreed to discard them.
+	function leaveEdit() {
+		if (files.edit?.dirty && !confirm('Discard your unsaved edits?')) return false;
+		stopEdit();
+		return true;
+	}
+	async function saveEdit() {
+		const e = files.edit;
+		if (!e || e.saving || !editor.view) return;
+		e.saving = true;
+		render();
+		try {
+			const preview = await api('file-save', {
+				workspaceId,
+				root: files.root || undefined,
+				path: e.path,
+				content: editor.view.state.doc.toString(),
+				hash: e.hash
+			});
+			if (files.edit !== e) return;
+			e.hash = preview.hash;
+			e.dirty = false;
+			files.preview = preview;
+			toast('Saved');
+		} catch (err) {
+			toast(err.message, 'error');
+		} finally {
+			e.saving = false;
+			render();
+		}
+	}
+	// ─── Files: line comments, collected into the thread's message ─────────────
+	function pickLine(n, extend) {
+		const c = files.comment;
+		files.comment =
+			extend && c
+				? { anchor: c.anchor, start: Math.min(c.anchor, n), end: Math.max(c.anchor, n) }
+				: { anchor: n, start: n, end: n };
+		render();
+		$('#file-comment-text')?.focus();
+	}
+	function addComment() {
+		const c = files.comment;
+		const text = $('#file-comment-text')?.value.trim();
+		if (!c || !files.preview) return;
+		if (!text) return toast('Write a comment first');
+		const chats = state.chats.filter((x) => x.workspaceId === workspaceId);
+		const target = chats.find((x) => x.id === filesThread()) || chats.find((x) => x.id === chatId);
+		if (!target) return toast('Start a conversation to send comments to', 'error');
+		const ref = `${agentPath(files.preview.path)}:${c.start}${c.end > c.start ? `-${c.end}` : ''}`;
+		const draft = drafts.get(target.id) || '';
+		drafts.set(
+			target.id,
+			`${draft}${draft && !draft.endsWith('\n') ? '\n' : ''}- \`${ref}\`: ${text}\n`
+		);
+		files.comment = null;
+		render();
+		toast(`Added to your message in “${target.title}”. Send it from the chat when you're done.`);
+	}
+	function commentBar() {
+		const c = files.comment;
+		if (!c) return '';
+		const lines = c.end > c.start ? `lines ${c.start}–${c.end}` : `line ${c.start}`;
+		return `<div class="file-comment"><div class="file-comment-head"><b>Comment on ${lines}</b><small>Shift-click a line number to select a range</small></div><textarea id="file-comment-text" rows="3" placeholder="What should the agent change here?" aria-label="Comment"></textarea><div class="file-comment-actions"><small>⌘Enter to add</small><button type="button" class="text-button" data-action="comment-cancel">Cancel</button><button type="button" class="primary" data-action="comment-add">Add to message</button></div></div>`;
+	}
 	function previewView() {
 		const p = files.preview;
 		if (!p)
 			return `<div class="empty">${icon('folder')}<h3>Browse the workspace.</h3><p>Pick a file to read it. Images, audio, video and PDFs open right here.</p></div>`;
 		const crumbs = p.path.split('/').map(esc).join(`<i>/</i>`);
 		const isMarkdown = /\.(md|markdown|mdx)$/i.test(p.path) && p.kind === 'text';
-		const head = `<div class="viewer-head"><div class="viewer-path" title="${esc(p.path)}">${crumbs}</div><div class="viewer-meta">${p.size != null ? `<span>${bytes(p.size)}</span>` : ''}${isMarkdown ? `<button class="text-button" data-action="md-mode">${files.source ? 'Preview' : 'Source'}</button>` : ''}${state.chats.some((c) => c.workspaceId === workspaceId) ? `<button class="text-button" data-action="mention-file" title="Reference this file in the current conversation">Mention in chat</button>` : ''}<button class="text-button" data-action="copy-file-path">Copy path</button><a class="text-button" href="${rawUrl(p.path)}" target="_blank" rel="noopener noreferrer">Open raw</a></div></div>`;
+		const e = files.edit?.path === p.path ? files.edit : null;
+		const agentsRunning = state.chats.some(
+			(c) => c.workspaceId === workspaceId && c.members.some((m) => m.status === 'running')
+		);
+		if (e)
+			return `<div class="viewer-head"><div class="viewer-path" title="${esc(p.path)}">${crumbs}</div><div class="viewer-meta">${agentsRunning ? '<span class="edit-warn" title="If an agent changes this file before you save, the save is refused so neither of you loses work.">Agents are working</span>' : ''}${e.dirty ? '<span class="edit-dirty">Unsaved</span>' : ''}<button class="text-button" data-action="file-cancel">${e.dirty ? 'Discard' : 'Done'}</button><button class="primary" data-action="file-save" ${e.saving || !e.dirty ? 'disabled' : ''} title="Save (⌘S)">${e.saving ? 'Saving…' : 'Save'}</button></div></div><div class="viewer-body"><div id="editor-slot" class="editor-slot" data-keep></div></div>`;
+		const head = `<div class="viewer-head"><div class="viewer-path" title="${esc(p.path)}">${crumbs}</div><div class="viewer-meta">${editable(p) ? '<button class="text-button" data-action="file-edit" title="Edit this file">Edit</button>' : ''}${p.size != null ? `<span>${bytes(p.size)}</span>` : ''}${isMarkdown ? `<button class="text-button" data-action="md-mode">${files.source ? 'Preview' : 'Source'}</button>` : ''}${state.chats.some((c) => c.workspaceId === workspaceId) ? `<button class="text-button" data-action="mention-file" title="Reference this file in the current conversation">Mention in chat</button>` : ''}<button class="text-button" data-action="copy-file-path">Copy path</button><a class="text-button" href="${rawUrl(p.path)}" target="_blank" rel="noopener noreferrer">Open raw</a></div></div>`;
 		if (p.loading) return `${head}<div class="viewer-body"><p class="tree-note">Loading…</p></div>`;
 		if (p.error)
 			return `${head}<div class="viewer-body"><pre class="error">${esc(p.error)}</pre></div>`;
@@ -1578,12 +1743,14 @@ export function mountWrx(root, { onSidebar } = {}) {
 									? `<div class="markdown-view">${md(p.text)}</div>`
 									: `<pre class="code-view"><code>${p.text
 											.split('\n')
-											.map(
-												(line, i) =>
-													`<span${files.line === i + 1 ? ' class="hl"' : ''}>${esc(line) || ' '}</span>`
-											)
+											.map((line, i) => {
+												const n = i + 1;
+												const c = files.comment;
+												const cls = `${files.line === n ? 'hl' : ''}${c && n >= c.start && n <= c.end ? ' sel' : ''}`;
+												return `<span${cls ? ` class="${cls.trim()}"` : ''}><i class="ln" data-ln-pick="${n}" title="Comment on line ${n}">${n}</i>${esc(line) || ' '}</span>`;
+											})
 											.join('')}</code></pre>`;
-		return `${head}<div class="viewer-body">${p.truncated ? '<p class="viewer-note">Showing the first 1 MB of this file.</p>' : ''}${body}</div>`;
+		return `${head}<div class="viewer-body">${p.truncated ? '<p class="viewer-note">Showing the first 1 MB of this file.</p>' : ''}${body}${commentBar()}</div>`;
 	}
 	// The tree panel, shown beside the viewer on wide screens and in the ☰ drawer (#files-drawer) on
 	// narrow ones. Each copy gets its own search box id.
@@ -2942,6 +3109,16 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (files.selected) openFile(files.selected);
 			else render();
 		},
+		'file-edit': () => startEdit(),
+		'file-save': () => saveEdit(),
+		'file-cancel': () => {
+			if (leaveEdit()) render();
+		},
+		'comment-add': () => addComment(),
+		'comment-cancel': () => {
+			files.comment = null;
+			render();
+		},
 		'md-mode': () => {
 			files.source = !files.source;
 			render();
@@ -3130,6 +3307,16 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const d = $('#files-drawer');
 		if (event.target === d || event.target.closest('[data-action], [data-file]')) d.close();
 	});
+	on(root, 'keydown', (event) => {
+		if (event.target.id !== 'file-comment-text') return;
+		if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+			event.preventDefault();
+			addComment();
+		} else if (event.key === 'Escape') {
+			files.comment = null;
+			render();
+		}
+	});
 	// Keyboard twin of clicking a review card's header, which has no toggle button of its own.
 	on(root, 'keydown', (event) => {
 		const head = event.target.closest?.('[data-review-head]');
@@ -3143,6 +3330,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const head = event.target.closest('[data-review-head]');
 		if (!target && head && !event.target.closest('a'))
 			return toggleReviewCard(head.dataset.reviewHead);
+		const ln = event.target.closest('[data-ln-pick]');
+		if (ln) return pickLine(Number(ln.dataset.lnPick), event.shiftKey);
 		// The Files path picker closes on any click outside it.
 		if (files.rootMenu && !event.target.closest('.file-root')) {
 			files.rootMenu = false;

@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 
 const KINDS = {
@@ -131,15 +132,36 @@ export function readFilePreview(root, rel) {
 		const buffer = Buffer.alloc(Math.min(stat.size, TEXT_LIMIT));
 		fs.readSync(fd, buffer, 0, buffer.length, 0);
 		if (buffer.subarray(0, 8000).includes(0)) return { ...info, kind: 'binary' };
+		const truncated = stat.size > TEXT_LIMIT;
 		return {
 			...info,
 			kind: 'text',
 			text: buffer.toString('utf8'),
-			truncated: stat.size > TEXT_LIMIT
+			truncated,
+			// What a save checks against, so it can't overwrite a change made since (by an agent, say).
+			hash: truncated ? null : hashOf(buffer)
 		};
 	} finally {
 		fs.closeSync(fd);
 	}
+}
+
+const hashOf = (buffer) => createHash('sha1').update(buffer).digest('hex');
+
+// Writes an edited text file. `hash` is the one its preview had: if the file changed since, the save
+// is refused rather than overwriting that change. Returns the new preview.
+export function saveFile(root, rel, content, hash) {
+	if (typeof content !== 'string') throw new Error('Missing file content');
+	const { target, rel: file } = resolveInside(root, rel);
+	if (!fs.statSync(target).isFile()) throw new Error('Not a file');
+	const current = fs.readFileSync(target);
+	if (current.subarray(0, 8000).includes(0)) throw new Error('Binary files cannot be edited');
+	if (!hash || hashOf(current) !== hash)
+		throw new Error(
+			`${file} changed since you opened it, probably by an agent. Copy your edits, then reopen the file.`
+		);
+	fs.writeFileSync(target, content);
+	return readFilePreview(root, file);
 }
 
 // Streams a workspace file with HTTP range support (media seeking; Safari requires it). Responses are

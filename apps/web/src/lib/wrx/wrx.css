@@ -3652,9 +3652,9 @@ html.dark .wrx .terminal-slot {
 	padding: 0 16px 0 0;
 	white-space: pre;
 }
-.wrx .code-view span:before {
-	counter-increment: line;
-	content: counter(line);
+.wrx .code-view .ln {
+	font-style: normal;
+	cursor: pointer;
 	display: inline-block;
 	width: 52px;
 	padding-right: 16px;
@@ -3666,6 +3666,17 @@ html.dark .wrx .terminal-slot {
 }
 .wrx .code-view span:hover {
 	background: var(--bg-hover);
+}
+.wrx .code-view .ln:hover {
+	opacity: 1;
+	color: var(--accent-text);
+}
+.wrx .code-view span.sel {
+	background: var(--accent-dim);
+}
+.wrx .code-view span.sel .ln {
+	opacity: 1;
+	color: var(--accent-text);
 }
 .wrx .code-view span.hl {
 	background: var(--accent-dim);
@@ -4375,4 +4386,59 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 }
 .wrx .memory-actions .memory-delete {
 	color: var(--error);
+}
+.wrx .editor-slot,
+.wrx .editor-host {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.wrx .editor-host .cm-editor {
+	flex: 1;
+	min-height: 0;
+}
+.wrx .edit-dirty {
+	color: var(--warning);
+}
+.wrx .edit-warn {
+	color: var(--muted);
+	font-style: italic;
+}
+.wrx .file-comment {
+	position: sticky;
+	bottom: 0;
+	left: 0;
+	margin-top: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 16px 12px;
+	background: var(--bg-raised);
+	border-top: 1px solid var(--border);
+}
+.wrx .file-comment-head {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	font-size: 12px;
+}
+.wrx .file-comment-head small,
+.wrx .file-comment-actions small {
+	color: var(--muted);
+	font-size: 11px;
+}
+.wrx .file-comment textarea {
+	width: 100%;
+	resize: vertical;
+	font-size: 12px;
+}
+.wrx .file-comment-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 12px;
+}
+.wrx .file-comment-actions small {
+	margin-right: auto;
 }

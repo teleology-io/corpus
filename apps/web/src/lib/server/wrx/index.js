@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { chooseDirectory, listDirectories } from './directories.js';
-import { listDirectory, readFilePreview, searchFiles, serveRaw } from './files.js';
+import { listDirectory, readFilePreview, saveFile, searchFiles, serveRaw } from './files.js';
 import {
 	Store,
 	Engine,
@@ -609,7 +609,10 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			}
 		}
 		if (request.method !== 'POST') return json(404, { error: 'Route not found' });
-		const body = await readBody(request, route === 'turn' ? 48 * 1024 * 1024 : 100000);
+		const body = await readBody(
+			request,
+			route === 'turn' ? 48 * 1024 * 1024 : route === 'file-save' ? 4 * 1024 * 1024 : 100000
+		);
 		let result;
 		switch (route) {
 			case 'pick-directory':
@@ -746,6 +749,14 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				engine.changed();
 				break;
 			}
+			case 'file-save':
+				result = saveFile(
+					await engine.fileRoot(body.workspaceId, body.root),
+					body.path,
+					body.content,
+					body.hash
+				);
+				break;
 			case 'task-status': {
 				if (!['todo', 'doing', 'done'].includes(body.status))
 					throw new Error('Invalid task status');

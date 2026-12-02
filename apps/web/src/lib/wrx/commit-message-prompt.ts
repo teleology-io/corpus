@@ -128,7 +128,9 @@ export function commitDigest({ status, diff, untracked = [] }: CommitContext) {
 	const list = shown
 		.slice(0, MAX_LISTED_FILES)
 		.map((f) => `- ${f.path} (${label(f)})`)
-		.concat(shown.length > MAX_LISTED_FILES ? [`- and ${shown.length - MAX_LISTED_FILES} more`] : [])
+		.concat(
+			shown.length > MAX_LISTED_FILES ? [`- and ${shown.length - MAX_LISTED_FILES} more`] : []
+		)
 		.join('\n');
 	let digest = `Files (${files.length} changed):\n${list}${skipped.length ? `\nAlso updated: ${skipped.map((f) => f.path).join(', ')}` : ''}`;
 	const sections = shown

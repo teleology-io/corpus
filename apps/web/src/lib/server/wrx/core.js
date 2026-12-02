@@ -87,6 +87,9 @@ export async function command(bin, args, options = {}) {
 }
 // A folder that isn't in a Git repository, or a computer without Git, can still be a project: it
 // shows this branch name and has only its main workspace.
+// New files the Changes tab shows as diffs: at most this many, each at most this big.
+const DIFF_UNTRACKED_FILES = 50;
+const DIFF_UNTRACKED_BYTES = 256 * 1024;
 const FOLDER_BRANCH = 'master';
 // The repository a folder is in, or null when it isn't in one. Any other failure, like Git refusing a
 // repository owned by someone else, is an error, so a repository is never opened as a plain folder.
@@ -1265,15 +1268,33 @@ export class Engine {
 		this.changed();
 		return w;
 	}
-	async diff(workspaceId) {
-		const w = this.store.get('workspaces', workspaceId);
-		if (!(await repositoryRoot(w.path).catch(() => null))) return { status: '', diff: '', log: '' };
-		const [status, diff, log] = await Promise.all([
-			command('git', ['status', '--short'], { cwd: w.path }),
-			command('git', ['diff', 'HEAD', '--', '.'], { cwd: w.path }).catch(() => ''),
-			command('git', ['log', '-5', '--format=%h %s'], { cwd: w.path }).catch(() => '')
+	// The working changes of a workspace, or of another of its checkouts (`root`, checked like the
+	// Files routes). Paths are relative to that folder. New files are shown as added, up to a limit, so
+	// what an agent created can be read and commented on before it's committed.
+	async diff(workspaceId, root = null, { untracked = true } = {}) {
+		const dir = await this.fileRoot(workspaceId, root);
+		if (!(await repositoryRoot(dir).catch(() => null))) return { status: '', diff: '', log: '' };
+		const [status, tracked, log, others] = await Promise.all([
+			command('git', ['status', '--short', '--', '.'], { cwd: dir }),
+			command('git', ['diff', '--relative', 'HEAD', '--', '.'], { cwd: dir }).catch(() => ''),
+			command('git', ['log', '-5', '--format=%h %s'], { cwd: dir }).catch(() => ''),
+			command('git', ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'], {
+				cwd: dir
+			}).catch(() => '')
 		]);
-		return { status, diff, log };
+		const added = [];
+		for (const file of untracked
+			? others.split('\0').filter(Boolean).slice(0, DIFF_UNTRACKED_FILES)
+			: []) {
+			const size = fs.statSync(path.join(dir, file), { throwIfNoEntry: false })?.size;
+			if (size == null || size > DIFF_UNTRACKED_BYTES) continue;
+			// Exits 1 whenever the file isn't empty; the patch is still on stdout.
+			const patch = await command('git', ['diff', '--no-index', '--', '/dev/null', file], {
+				cwd: dir
+			}).catch((e) => String(e.stdout ?? '').trim());
+			if (patch) added.push(patch);
+		}
+		return { status, diff: [tracked, ...added].filter(Boolean).join('\n'), log };
 	}
 	// Checkouts the Files tab can show for a workspace: the workspace itself, every other worktree of
 	// its repository (agents often add their own) and the extra repositories of its threads. `active`
@@ -1329,7 +1350,8 @@ export class Engine {
 	// `git diff HEAD` leaves out even though the commit will include it.
 	async commitContext(workspaceId) {
 		const w = this.store.get('workspaces', workspaceId);
-		const changes = await this.diff(workspaceId);
+		// New files go to the writer as their first lines below, not as whole diffs.
+		const changes = await this.diff(workspaceId, null, { untracked: false });
 		if (!changes.status) return { ...changes, untracked: [] };
 		const list = await command(
 			'git',

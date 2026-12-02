@@ -594,7 +594,10 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 					await engine.fileRoots(url.searchParams.get('workspaceId'), url.searchParams.get('chat'))
 				);
 			if (route === 'diff')
-				return json(200, await engine.diff(url.searchParams.get('workspaceId')));
+				return json(
+					200,
+					await engine.diff(url.searchParams.get('workspaceId'), url.searchParams.get('root'))
+				);
 			if (route === 'commit-context')
 				return json(200, await engine.commitContext(url.searchParams.get('workspaceId')));
 			if (route === 'memory')

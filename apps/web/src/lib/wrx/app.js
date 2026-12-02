@@ -68,6 +68,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		filesFullscreen = false,
 		tab = 'overview',
 		diff = null,
+		// Rows picked for a comment in the Changes diff: { anchor, start, end } as diff row indexes.
+		changeComment = null,
 		committing = false,
 		loading = false;
 	// The thread last open in each workspace, so the first state request already carries its
@@ -1445,7 +1447,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (files.rootsKey !== key) return;
 			files.roots = r.roots;
 			files.threads = r.threads;
-			if (!followThread() && tab === 'files') render();
+			if (!followThread() && (tab === 'files' || tab === 'changes')) render();
 		} catch {
 			// Leaves the picker hidden; the workspace still browses.
 		}
@@ -1467,6 +1469,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const keep = files.selected;
 		files.root = root;
 		syncFiles();
+		if (tab === 'changes') {
+			changeComment = null;
+			void actions.diff().catch((e) => toast(e.message, 'error'));
+		}
 		if (tab !== 'files') return;
 		// The same file usually exists in the other checkout too.
 		if (keep) void openFile(keep);
@@ -1677,38 +1683,70 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 	}
 	// ─── Files: line comments, collected into the thread's message ─────────────
+	const pickRange = (c, n, extend) =>
+		extend && c
+			? { anchor: c.anchor, start: Math.min(c.anchor, n), end: Math.max(c.anchor, n) }
+			: { anchor: n, start: n, end: n };
 	function pickLine(n, extend) {
-		const c = files.comment;
-		files.comment =
-			extend && c
-				? { anchor: c.anchor, start: Math.min(c.anchor, n), end: Math.max(c.anchor, n) }
-				: { anchor: n, start: n, end: n };
+		files.comment = pickRange(files.comment, n, extend);
 		render();
 		$('#file-comment-text')?.focus();
 	}
+	// A diff row in the Changes tab. A range stays within one file; picking in another starts over.
+	function pickChangeRow(i, extend) {
+		const rows = diffRows(diff?.diff || '');
+		const c = changeComment;
+		const sameFile = c && rows[c.anchor]?.file === rows[i]?.file;
+		changeComment = pickRange(c, i, extend && sameFile);
+		render();
+		$('#file-comment-text')?.focus();
+	}
+	const clearComments = () => {
+		files.comment = null;
+		changeComment = null;
+	};
+	// `path:lines` for what's picked: the file view's lines, or in a diff the new lines (removed-only
+	// picks name the old lines, which no longer exist in the file).
+	function commentRef() {
+		const span = (a, b) => `${a}${b > a ? `-${b}` : ''}`;
+		if (tab !== 'changes') {
+			const c = files.comment;
+			return c && files.preview ? `${agentPath(files.preview.path)}:${span(c.start, c.end)}` : null;
+		}
+		const c = changeComment;
+		if (!c) return null;
+		const picked = diffRows(diff?.diff || '').slice(c.start, c.end + 1);
+		const file = picked.find((r) => r.file)?.file;
+		if (!file) return null;
+		const nums = (key) => picked.map((r) => r[key]).filter(Boolean);
+		const now = nums('n');
+		if (now.length) return `${agentPath(file)}:${span(Math.min(...now), Math.max(...now))}`;
+		const old = nums('o');
+		return old.length
+			? `${agentPath(file)} (removed lines ${span(Math.min(...old), Math.max(...old))} of HEAD)`
+			: null;
+	}
 	function addComment() {
-		const c = files.comment;
+		const ref = commentRef();
 		const text = $('#file-comment-text')?.value.trim();
-		if (!c || !files.preview) return;
+		if (!ref) return;
 		if (!text) return toast('Write a comment first');
 		const chats = state.chats.filter((x) => x.workspaceId === workspaceId);
 		const target = chats.find((x) => x.id === filesThread()) || chats.find((x) => x.id === chatId);
 		if (!target) return toast('Start a conversation to send comments to', 'error');
-		const ref = `${agentPath(files.preview.path)}:${c.start}${c.end > c.start ? `-${c.end}` : ''}`;
 		const draft = drafts.get(target.id) || '';
 		drafts.set(
 			target.id,
 			`${draft}${draft && !draft.endsWith('\n') ? '\n' : ''}- \`${ref}\`: ${text}\n`
 		);
-		files.comment = null;
+		clearComments();
 		render();
 		toast(`Added to your message in “${target.title}”. Send it from the chat when you're done.`);
 	}
-	function commentBar() {
-		const c = files.comment;
+	function commentBar(c = files.comment, label = null) {
 		if (!c) return '';
-		const lines = c.end > c.start ? `lines ${c.start}–${c.end}` : `line ${c.start}`;
-		return `<div class="file-comment"><div class="file-comment-head"><b>Comment on ${lines}</b><small>Shift-click a line number to select a range</small></div><textarea id="file-comment-text" rows="3" placeholder="What should the agent change here?" aria-label="Comment"></textarea><div class="file-comment-actions"><small>⌘Enter to add</small><button type="button" class="text-button" data-action="comment-cancel">Cancel</button><button type="button" class="primary" data-action="comment-add">Add to message</button></div></div>`;
+		const lines = label || (c.end > c.start ? `lines ${c.start}–${c.end}` : `line ${c.start}`);
+		return `<div class="file-comment"><div class="file-comment-head"><b>Comment on ${esc(lines)}</b><small>Shift-click a line number to select a range</small></div><textarea id="file-comment-text" rows="3" placeholder="What should the agent change here?" aria-label="Comment"></textarea><div class="file-comment-actions"><small>⌘Enter to add</small><button type="button" class="text-button" data-action="comment-cancel">Cancel</button><button type="button" class="primary" data-action="comment-add">Add to message</button></div></div>`;
 	}
 	function previewView() {
 		const p = files.preview;
@@ -1867,10 +1905,84 @@ export function mountWrx(root, { onSidebar } = {}) {
 			);
 		return out.join('\n');
 	}
+	// Each row of a unified diff with its file and line numbers: `n` on the new side (added and
+	// unchanged lines), `o` on the old side (removed and unchanged). Header rows have neither.
+	const diffRowCache = new Map();
+	function diffRows(text) {
+		const hit = diffRowCache.get(text);
+		if (hit) return hit;
+		let file = null,
+			n = 0,
+			o = 0;
+		const rows = text
+			.split('\n')
+			.slice(0, DIFF_LINE_LIMIT)
+			.map((line) => {
+				if (line.startsWith('diff --git ')) {
+					file = /^diff --git a\/.+ b\/(.+)$/.exec(line)?.[1] ?? null;
+					n = o = 0;
+					return { file: null };
+				}
+				const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+				if (hunk) {
+					o = Number(hunk[1]);
+					n = Number(hunk[2]);
+					return { file: null };
+				}
+				if (!n && !o) {
+					// Headers before the first hunk name the file more reliably than the diff --git line.
+					const named = /^\+\+\+ b\/(.+)$/.exec(line) || /^--- a\/(.+)$/.exec(line);
+					if (named) file = named[1];
+					return { file: null };
+				}
+				if (line.startsWith('+')) return { file, n: n++ };
+				if (line.startsWith('-')) return { file, o: o++ };
+				if (line.startsWith(' ')) return { file, n: n++, o: o++ };
+				return { file: null };
+			});
+		diffRowCache.clear(); // one diff is shown at a time
+		diffRowCache.set(text, rows);
+		return rows;
+	}
+	// The working diff with a clickable line number on each changed or unchanged line, for comments.
+	function changesDiffHtml(text) {
+		const rows = diffRows(text);
+		const c = changeComment;
+		const lines = text.split('\n');
+		const out = rows.map((r, i) => {
+			const line = lines[i];
+			const kind = !r.file
+				? 'meta'
+				: line.startsWith('+')
+					? 'added'
+					: line.startsWith('-')
+						? 'removed'
+						: '';
+			const sel = c && i >= c.start && i <= c.end && r.file ? ' sel' : '';
+			const num = r.n ?? r.o;
+			const gutter = r.file
+				? `<i class="ln" data-dl-pick="${i}" title="Comment on this line">${num}</i>`
+				: '<i class="ln"></i>';
+			return `<span class="${kind}${sel}">${gutter}${esc(line) || ' '}</span>`;
+		});
+		if (lines.length > DIFF_LINE_LIMIT)
+			out.push(
+				`<span class="removed"><i class="ln"></i>… ${lines.length - DIFF_LINE_LIMIT} more lines not shown</span>`
+			);
+		return out.join('');
+	}
 	function changes() {
-		return `<div class="section-title"><div><h2>Working changes</h2><p>Tracked changes against HEAD, with untracked paths in the status list.</p></div><div class="actions">${btn('Refresh changes', 'diff', 'code')}${diff?.status?.trim() ? `<button class="primary" data-action="commit" ${committing ? 'disabled' : ''}>${icon('check')}${committing ? 'Checking…' : 'Commit & push'}</button>` : ''}</div></div>${
+		syncFiles();
+		const onWorkspace = !diff?.root;
+		const label = (() => {
+			const c = changeComment;
+			if (!c || !diff) return null;
+			const ref = commentRef();
+			return ref ? ref.replace(/^.*\//, '') : null;
+		})();
+		return `<div class="section-title"><div><h2>Working changes</h2><p>Changes against HEAD, new files included. Click a line number to comment; shift-click for a range.</p></div><div class="actions">${btn('Refresh changes', 'diff', 'code')}${onWorkspace && diff?.status?.trim() ? `<button class="primary" data-action="commit" ${committing ? 'disabled' : ''}>${icon('check')}${committing ? 'Checking…' : 'Commit & push'}</button>` : ''}</div></div><div class="changes-root">${rootBar()}</div>${
 			diff
-				? `<div class="two-columns diff-columns"><section class="panel"><div class="panel-heading"><h3>Git status</h3></div><pre class="code-block">${esc(diff.status || 'Working tree is clean.')}</pre><div class="panel-heading"><h3>Recent commits</h3></div><pre class="code-block">${esc(diff.log || 'No commits yet.')}</pre></section><section class="panel"><div class="panel-heading"><h3>Diff / HEAD</h3></div><pre class="diff code-block">${diff.diff ? diffLines(diff.diff) : 'No tracked changes.'}</pre></section></div>`
+				? `<div class="two-columns diff-columns"><section class="panel"><div class="panel-heading"><h3>Git status</h3></div><pre class="code-block">${esc(diff.status || 'Working tree is clean.')}</pre><div class="panel-heading"><h3>Recent commits</h3></div><pre class="code-block">${esc(diff.log || 'No commits yet.')}</pre>${onWorkspace ? '' : '<p class="muted inset">Commit & push works on the workspace itself. Ask the agent working here to commit this checkout.</p>'}</section><section class="panel changes-diff"><div class="panel-heading"><h3>Diff / HEAD</h3></div>${diff.diff ? `<pre class="diff code-block diff-pick">${changesDiffHtml(diff.diff)}</pre>${commentBar(changeComment, label)}` : '<pre class="diff code-block">No changes.</pre>'}</section></div>`
 				: '<div class="empty">Loading working tree…</div>'
 		}`;
 	}
@@ -2811,8 +2923,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 				: `Committed, but not pushed: ${result.reason}`,
 			result.pushed ? 'success' : 'error'
 		);
-		if (wid === workspaceId) diff = await api(`diff?workspaceId=${wid}`);
-		render();
+		if (wid === workspaceId) await actions.diff();
+		else render();
 	}
 	const KEEP_OPEN = Symbol('keep dialog open');
 	function modal(title, description, fields, submit, handler) {
@@ -3115,7 +3227,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		},
 		'comment-add': () => addComment(),
 		'comment-cancel': () => {
-			files.comment = null;
+			clearComments();
 			render();
 		},
 		'md-mode': () => {
@@ -3167,7 +3279,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 				(body) => api('tasks', { ...body, workspaceId })
 			),
 		diff: async () => {
-			diff = await api(`diff?workspaceId=${workspaceId}`);
+			const wid = workspaceId,
+				root = files.rootsWorkspace === wid ? files.root : '';
+			const next = await api(
+				`diff?workspaceId=${encodeURIComponent(wid)}${root ? `&root=${encodeURIComponent(root)}` : ''}`
+			);
+			// A checkout or workspace switch while this loaded has fetched its own.
+			if (wid !== workspaceId || root !== (files.rootsWorkspace === wid ? files.root : '')) return;
+			if (diff?.diff !== next.diff) changeComment = null;
+			diff = { ...next, root };
 			render();
 		},
 		// Always asks for the message. When the on-device model is ready it writes a suggestion into
@@ -3185,8 +3305,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 					api(`commit-context?workspaceId=${wid}`),
 					commitModelReady()
 				]);
-				const { untracked: _, ...changes } = context;
-				if (wid === workspaceId) diff = changes;
 			} catch (e) {
 				toast(e.message, 'error');
 			} finally {
@@ -3312,7 +3430,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			event.preventDefault();
 			addComment();
 		} else if (event.key === 'Escape') {
-			files.comment = null;
+			clearComments();
 			render();
 		}
 	});
@@ -3331,6 +3449,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 			return toggleReviewCard(head.dataset.reviewHead);
 		const ln = event.target.closest('[data-ln-pick]');
 		if (ln) return pickLine(Number(ln.dataset.lnPick), event.shiftKey);
+		const row = event.target.closest('[data-dl-pick]');
+		if (row) return pickChangeRow(Number(row.dataset.dlPick), event.shiftKey);
 		// The Files path picker closes on any click outside it.
 		if (files.rootMenu && !event.target.closest('.file-root')) {
 			files.rootMenu = false;
@@ -3393,7 +3513,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (target.dataset.tab) {
 				tab = target.dataset.tab;
 				if (tab === 'run') reloadRunner();
-				if (tab === 'files') files.rootsKey = null;
+				if (tab === 'files' || tab === 'changes') files.rootsKey = null;
 				render();
 				if (tab === 'changes') await actions.diff();
 				if (tab === 'reviews') await loadExternalReviews();

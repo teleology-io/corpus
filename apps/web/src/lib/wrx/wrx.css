@@ -4449,3 +4449,62 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 .wrx .file-comment-actions small {
 	margin-right: auto;
 }
+/* Changes: the checkout bar sits above the columns, so its menu opens downward. */
+.wrx .changes-root {
+	margin-bottom: 14px;
+}
+.wrx .changes-root .file-root {
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	background: var(--bg-raised);
+}
+.wrx .changes-root .file-root-path {
+	border-radius: 7px;
+}
+.wrx .changes-root .file-root-menu {
+	bottom: auto;
+	top: calc(100% + 4px);
+	max-width: 520px;
+}
+.wrx .changes-root .file-root-path > .icon:last-child {
+	transform: rotate(90deg);
+}
+/* The working diff: one block row per line, with a clickable line number to comment on. */
+.wrx .diff-pick > span {
+	display: block;
+	padding-right: 16px;
+}
+.wrx .diff-pick > span:not(.meta):hover {
+	background: var(--bg-hover);
+}
+.wrx .diff-pick .meta {
+	color: var(--muted);
+}
+.wrx .diff-pick .ln {
+	font-style: normal;
+	display: inline-block;
+	width: 48px;
+	padding-right: 12px;
+	margin-right: 4px;
+	text-align: right;
+	color: var(--muted);
+	opacity: 0.55;
+	user-select: none;
+}
+.wrx .diff-pick .ln[data-dl-pick] {
+	cursor: pointer;
+}
+.wrx .diff-pick .ln[data-dl-pick]:hover,
+.wrx .diff-pick span.sel .ln {
+	opacity: 1;
+	color: var(--accent-text);
+}
+.wrx .diff-pick span.sel {
+	background: var(--accent-dim);
+}
+.wrx .changes-diff .code-block.diff-pick {
+	padding-left: 0;
+}
+.wrx .changes-diff .file-comment {
+	position: static;
+}

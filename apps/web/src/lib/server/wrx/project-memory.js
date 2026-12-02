@@ -343,13 +343,11 @@ export class ProjectMemory {
 					.all(terms, wid, wid)
 			: [];
 		const rank = new Map(matching.map((r, i) => [r.id, i]));
-		const byRelevance = (a, b) =>
-			(rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || b.id - a.id;
 		const group = (where) =>
 			this.db
 				.prepare(`SELECT f.* FROM facts f WHERE ${where} AND ${current} LIMIT 100`)
 				.all(wid, wid)
-				.sort(byRelevance);
+				.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || b.id - a.id);
 		const out = [];
 		const seen = new Set();
 		let used = 0;

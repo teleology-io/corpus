@@ -162,10 +162,10 @@ const URL_ESCAPES: Record<string, string> = {
 	'<': '%3C',
 	'>': '%3E'
 };
-const escapeUrl = (u: string) =>
-	u.replace(/[()<>\s]/g, (c) => URL_ESCAPES[c] ?? encodeURIComponent(c));
 const link = (label: string, url: string | null) =>
-	url ? `[${escapeText(label)}](${escapeUrl(url)})` : escapeText(label);
+	url
+		? `[${escapeText(label)}](${url.replace(/[()<>\s]/g, (c) => URL_ESCAPES[c] ?? encodeURIComponent(c))})`
+		: escapeText(label);
 
 export function renderLine(item: StandupItem, statementKeys: string[]): string {
 	const lead = item.lead ?? VERBS[item.verb];

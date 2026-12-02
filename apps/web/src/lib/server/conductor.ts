@@ -610,9 +610,6 @@ async function githubToken(userId: string) {
 
 const MAX_DIFF = 60_000;
 
-/** Breaks @handles (zero-width space) so quoted text can't wake agents in a Workbench thread. */
-const noMentions = (text: string) => text.replace(/@(?=[a-z0-9])/gi, '@\u200b');
-
 /**
  * Writes the PR description (What / Why / How) from the ticket and the branch's diff, with a
  * one-shot, tool-less Claude run. Falls back to a plain template from the agent's summary.
@@ -801,13 +798,6 @@ async function checkCi(
 	}
 }
 
-const branchSlug = (s: string) =>
-	s
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-+|-+$/g, '')
-		.slice(0, 40) || 'ticket';
-
 /** Gives a ticket its own worktree and agent thread, seeded with the ticket, and moves it to working. */
 export async function startTicket(userId: string, cardId: string, repoPaths: string[] = []) {
 	const [row] = await db
@@ -857,8 +847,11 @@ export async function startTicket(userId: string, cardId: string, repoPaths: str
 	const prompt = [
 		`Work this ticket${tref ? ` (${tref})` : ''}: ${row.title}`,
 		...(row.url ? [row.url] : []),
-		// Workbench wakes every @handle in a message; a ticket mentioning someone must not start an agent.
-		...(description ? ['', 'Description:', noMentions(description.slice(0, 20000))] : []),
+		// Workbench wakes every @handle in a message; a ticket mentioning someone must not start an agent,
+		// so break each @handle with a zero-width space.
+		...(description
+			? ['', 'Description:', description.slice(0, 20000).replace(/@(?=[a-z0-9])/gi, '@\u200b')]
+			: []),
 		...(repoLines.length
 			? [
 					'',
@@ -899,7 +892,13 @@ export async function startTicket(userId: string, cardId: string, repoPaths: str
 		started = await conductorStart(userId, {
 			repoPaths: chosen,
 			workspaceIds: previous.map((r) => r.workspaceId),
-			branch: `conductor/${branchSlug(tref ?? row.title)}-${cardId.slice(0, 6)}`,
+			branch: `conductor/${
+				(tref ?? row.title)
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/g, '-')
+					.replace(/^-+|-+$/g, '')
+					.slice(0, 40) || 'ticket'
+			}-${cardId.slice(0, 6)}`,
 			title: tref ? `${tref} ${row.title}` : row.title,
 			prompt,
 			team: ticketTeam(userId, preReview)

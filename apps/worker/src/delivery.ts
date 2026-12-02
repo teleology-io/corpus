@@ -35,14 +35,6 @@ ${n.body ? `<tr><td style="padding:8px 28px 0;font-size:14px;line-height:1.6;col
 </td></tr></table></body></html>`;
 }
 
-const localHHmm = (tz: string) =>
-	new Intl.DateTimeFormat('en-GB', {
-		hour: '2-digit',
-		minute: '2-digit',
-		hour12: false,
-		timeZone: tz
-	}).format(new Date());
-
 interface PendingRow {
 	id: string;
 	channel: string;
@@ -79,7 +71,18 @@ export async function deliverPending() {
 			try {
 				if (row.channel === 'push') {
 					if (!pushEnabled) status = 'skipped';
-					else if (inQuietHours(localHHmm(row.timezone || 'UTC'), row.quiet_start, row.quiet_end))
+					else if (
+						inQuietHours(
+							new Intl.DateTimeFormat('en-GB', {
+								hour: '2-digit',
+								minute: '2-digit',
+								hour12: false,
+								timeZone: row.timezone || 'UTC'
+							}).format(new Date()),
+							row.quiet_start,
+							row.quiet_end
+						)
+					)
 						status = 'skipped';
 					else await sendPush(row);
 				} else if (row.channel === 'email') {

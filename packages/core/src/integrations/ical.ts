@@ -175,13 +175,12 @@ function parseComponents(text: string): Component {
 	return root;
 }
 
-const unescapeText = (v: string) =>
-	v.replace(/\\([\\;,nN])/g, (_, c: string) => (c === 'n' || c === 'N' ? '\n' : c));
-
 const prop = (c: Component, name: string) => c.props.find((p) => p.name === name);
 const text = (c: Component, name: string) => {
 	const p = prop(c, name);
-	return p ? unescapeText(p.value) : null;
+	return p
+		? p.value.replace(/\\([\\;,nN])/g, (_, ch: string) => (ch === 'n' || ch === 'N' ? '\n' : ch))
+		: null;
 };
 
 const isoDate = (yyyymmdd: string) =>

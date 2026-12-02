@@ -10,13 +10,9 @@ interface NetworkInformation {
 	type?: string;
 }
 
-function onMeteredNetwork() {
-	const { connection } = navigator as unknown as { connection?: NetworkInformation };
-	return !!connection && (connection.saveData === true || connection.type === 'cellular');
-}
-
 export async function prefetchModels() {
-	if (onMeteredNetwork()) return;
+	const { connection } = navigator as unknown as { connection?: NetworkInformation };
+	if (connection && (connection.saveData === true || connection.type === 'cellular')) return;
 	// Smallest first, so one feature is ready sooner.
 	await downloadModel(ASR_DOWNLOAD);
 	if (readRewritePrefs().enabled && (await rewriteSupported()))

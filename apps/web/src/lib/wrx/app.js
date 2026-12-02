@@ -413,7 +413,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['/stop', 'Stop running agents and clear the queue'],
 		['/lead', 'Make an agent the thread lead', '@agent'],
 		['/auto', 'Toggle auto handoffs (no pause after many agent turns)', '[on|off]'],
-		['/memory', "Toggle project memory for this thread's agents", '[on|off]'],
+		[
+			'/memory',
+			"Toggle project memory for this thread's agents, or show whether it's on",
+			'[on|off|status]'
+		],
 		['/mcp', "Choose which of the lead's account MCP servers it can use"],
 		['/event', 'Have an agent add or change a calendar event', '<what and when>'],
 		['/note', 'Have an agent write a note', '<what about>'],
@@ -1096,6 +1100,14 @@ export function mountWrx(root, { onSidebar } = {}) {
 			return true;
 		}
 		if (name === '/memory') {
+			if (arg === 'status') {
+				toast(
+					chat.memory === false
+						? 'Project memory is off for this thread. /memory on turns it on.'
+						: 'Project memory is on for this thread. /memory off turns it off.'
+				);
+				return true;
+			}
 			const on = arg === 'on' ? true : arg === 'off' ? false : chat.memory === false;
 			await api('chat', { chatId, memory: on });
 			await refresh();
@@ -2178,11 +2190,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 	}
 	// Seconds per shown step; downloading is part of "Get the code".
 	const stepOf = (stage) => (stage === 'downloading' ? 'preparing' : stage);
-	function stepSeconds(timings, step) {
-		return (timings || [])
-			.filter((t) => stepOf(t.stage) === step)
-			.reduce((n, t) => n + t.seconds, 0);
-	}
 	function reviewProgress(r) {
 		const p = r.progress;
 		const stop = `<button class="text-button" data-review-cancel="${esc(r.id)}">Stop review</button>`;
@@ -2193,9 +2200,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const steps = shown
 			.map(([stage, label], i) => {
 				const state = i < current ? 'done' : i === current ? 'current' : '';
-				const took = state
-					? ` <small>${esc(reviewDuration(stepSeconds(p.timings, stage)))}</small>`
-					: '';
+				const seconds = (p.timings || [])
+					.filter((t) => stepOf(t.stage) === stage)
+					.reduce((n, t) => n + t.seconds, 0);
+				const took = state ? ` <small>${esc(reviewDuration(seconds))}</small>` : '';
 				const detail =
 					stage === 'preparing' && p.stage === 'downloading' ? ' <small>downloading</small>' : '';
 				return `<li class="${state}">${esc(label)}${i === 2 && !state ? ' <small>if any</small>' : ''}${detail}${took}</li>`;
@@ -2554,21 +2562,19 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const [label, color] = RUN_BADGES[r.status] || [r.status, ''];
 		return badge(label, color);
 	};
-	const runTime = (r) =>
-		new Date(r.startedAt).toLocaleTimeString([], {
-			hour: 'numeric',
-			minute: '2-digit',
-			second: '2-digit'
-		});
 	function runOutput(t, own, shown) {
 		const log = runner.logs.get(shown.id)?.log;
 		const chips =
 			own.length > 1
 				? own
-						.map(
-							(r) =>
-								`<button class="${r.id === shown.id ? 'active' : ''}" data-run-select="${esc(r.id)}" data-run-task="${esc(t.id)}"><span>${esc(runTime(r))}</span>${runBadge(r)}</button>`
-						)
+						.map((r) => {
+							const started = new Date(r.startedAt).toLocaleTimeString([], {
+								hour: 'numeric',
+								minute: '2-digit',
+								second: '2-digit'
+							});
+							return `<button class="${r.id === shown.id ? 'active' : ''}" data-run-select="${esc(r.id)}" data-run-task="${esc(t.id)}"><span>${esc(started)}</span>${runBadge(r)}</button>`;
+						})
 						.join('')
 				: '';
 		const remove =

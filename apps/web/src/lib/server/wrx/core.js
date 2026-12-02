@@ -1297,7 +1297,8 @@ export class Engine {
 		return { status, diff: [tracked, ...added].filter(Boolean).join('\n'), log };
 	}
 	// Checkouts the Files tab can show for a workspace: the workspace itself, every other worktree of
-	// its repository (agents often add their own) and the extra repositories of its threads. `active`
+	// its repository (agents often add their own), the repositories directly inside it with their
+	// worktrees, and the extra repositories of its threads. `active`
 	// is the one the given thread last edited a file in, so Files can follow the agents; `threads` gives
 	// that for every thread of the workspace.
 	async fileRoots(workspaceId, chatId = null) {
@@ -1310,6 +1311,20 @@ export class Engine {
 			roots.push(r);
 		};
 		for (const t of await this.worktreeList(w.path)) add(t);
+		// A folder of several repositories (~/repo/{app,api,infra}) is not a repository itself, so its
+		// direct child repositories and their worktrees count too.
+		let children = [];
+		try {
+			children = fs.readdirSync(w.path, { withFileTypes: true });
+		} catch {
+			// An unreadable or missing folder has no child repositories.
+		}
+		for (const d of children.slice(0, 200)) {
+			const child = path.join(w.path, d.name);
+			if (!d.isDirectory() || d.name.startsWith('.') || !fs.existsSync(path.join(child, '.git')))
+				continue;
+			for (const t of await this.worktreeList(child)) add(t);
+		}
 		const chats = this.store.state.chats.filter((c) => c.workspaceId === w.id);
 		for (const c of chats)
 			for (const d of c.extraDirs || []) add({ path: d, branch: '', extra: true });

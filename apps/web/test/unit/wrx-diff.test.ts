@@ -51,4 +51,16 @@ describe('working changes', () => {
 		expect((await engine.diff(w.id)).diff).toBe('');
 		await expect(engine.diff(w.id, dir)).rejects.toThrow(/Not a checkout/);
 	});
+
+	it('follows worktrees of repositories inside a plain folder workspace', async () => {
+		// `dir` holds `repo` but isn't a repository, like ~/Desktop/repo holding several projects.
+		await engine.project({ path: dir });
+		const w = engine.store.state.workspaces.find((x) => x.path === dir);
+		const wt = path.join(dir, 'repo-feature');
+		git(repo, 'worktree', 'add', '-q', '-b', 'feature', wt);
+		fs.writeFileSync(path.join(wt, 'a.txt'), 'worktree edit\n');
+		const { roots } = await engine.fileRoots(w.id);
+		expect(roots.map((r) => r.path)).toEqual(expect.arrayContaining([dir, repo, wt]));
+		expect((await engine.diff(w.id, wt)).diff).toContain('+worktree edit');
+	});
 });

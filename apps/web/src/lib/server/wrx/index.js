@@ -588,6 +588,34 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 						url.searchParams.get('q')
 					)
 				);
+			// The whole thread as one JSON download, for sharing a run: every message with its tool
+			// calls, the members (memoryInjected lists the fact ids each was shown) and the facts the
+			// thread's workspace can see now.
+			if (route === 'chat-export') {
+				const chat = store.get('chats', url.searchParams.get('chat'));
+				const w = store.get('workspaces', chat.workspaceId);
+				const name = chat.title.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'thread';
+				return new Response(
+					JSON.stringify(
+						{
+							exportedAt: new Date().toISOString(),
+							workspace: { name: w.name, path: w.path, branch: w.branch || '' },
+							memory: chat.memory !== false,
+							facts: engine.memoryList(w.id).facts,
+							chat
+						},
+						null,
+						2
+					),
+					{
+						headers: {
+							'Content-Type': 'application/json',
+							'Content-Disposition': `attachment; filename="${name}.json"`,
+							'Cache-Control': 'no-store'
+						}
+					}
+				);
+			}
 			if (route === 'file-roots')
 				return json(
 					200,

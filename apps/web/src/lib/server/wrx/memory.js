@@ -10,6 +10,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 
 // Bump when parsing changes too: unchanged files are only re-parsed on a rebuild.
 const SCHEMA_VERSION = 3;
@@ -439,6 +440,11 @@ const ftsQuery = (q, op = ' ') =>
 		.map((t) => `"${t.replace(/"/g, '')}"*`)
 		.join(op);
 
+// The indexing worker: null until the first refresh, false when indexing runs on this thread.
+let indexer = null;
+const indexJobs = new Map(); // job id -> { resolve, reject, fallback }
+let indexJobId = 0;
+
 export class RepoMemory {
 	/** @param {string} file the SQLite file  @param {string} root the workspace checkout */
 	constructor(file, root) {
@@ -447,7 +453,8 @@ export class RepoMemory {
 		fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 		this.db = new DatabaseSync(file);
 		this.db.exec(
-			'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;'
+			// busy_timeout: the worker and this thread write the same file; a write waits for the other's.
+			'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;'
 		);
 		this.migrate();
 		this.refreshing = null;
@@ -512,11 +519,47 @@ export class RepoMemory {
 		if (this.refreshing) return this.refreshing;
 		if (!force && Date.now() - this.refreshedAt < FRESH_MS)
 			return Promise.resolve({ changed: 0, removed: 0, total: this.count(), cached: true });
-		this.refreshing = listFiles(this.root)
-			.then((listed) => this.apply(listed))
-			.finally(() => {
-				this.refreshing = null;
-			});
+		const inThread = () => listFiles(this.root).then((listed) => this.apply(listed));
+		// One worker indexes every workspace (see memory-worker.js). Where its file isn't on disk (a
+		// bundled build) or it fails, indexing runs here instead, as it always did.
+		if (indexer === null) {
+			const url = new URL('./memory-worker.js', import.meta.url);
+			indexer = url.protocol === 'file:' && fs.existsSync(url) ? new Worker(url) : false;
+			if (indexer) {
+				indexer.unref();
+				const settle = ({ id, result, error }) => {
+					const job = indexJobs.get(id);
+					indexJobs.delete(id);
+					if (!indexJobs.size) indexer?.unref();
+					if (error) job?.reject(new Error(error));
+					else job?.resolve(result);
+				};
+				const fail = (e) => {
+					if (e)
+						console.warn(`Workbench: repo index worker stopped, indexing in-process: ${e.message}`);
+					indexer = false;
+					for (const job of indexJobs.values()) job.fallback();
+					indexJobs.clear();
+				};
+				indexer.on('message', settle);
+				indexer.on('error', fail);
+				indexer.on('exit', () => fail());
+			}
+		}
+		const run = indexer
+			? new Promise((resolve, reject) => {
+					const id = ++indexJobId;
+					indexJobs.set(id, { resolve, reject, fallback: () => inThread().then(resolve, reject) });
+					indexer.ref(); // a refresh in flight keeps the process up, like the in-thread one did
+					indexer.postMessage({ id, file: this.dbFile, root: this.root });
+				}).then((result) => {
+					this.refreshedAt = Date.now();
+					return result;
+				})
+			: inThread();
+		this.refreshing = run.finally(() => {
+			this.refreshing = null;
+		});
 		return this.refreshing;
 	}
 	count() {

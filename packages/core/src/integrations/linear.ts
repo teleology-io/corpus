@@ -101,6 +101,44 @@ async function tokenRequest(params: Record<string, string>): Promise<TokenSet> {
 	};
 }
 
+export interface LinearIssueHit {
+	id: string;
+	ref: string;
+	title: string;
+	url: string;
+	description: string;
+	state: string;
+}
+
+/** Live search of the whole Linear workspace the token can see, best match first. */
+export async function searchLinearIssues(token: string, term: string, first = 15) {
+	const data = await gql<{
+		searchIssues: {
+			nodes: {
+				id: string;
+				identifier: string;
+				title: string;
+				url: string;
+				description: string | null;
+				state: { name: string } | null;
+			}[];
+		};
+	}>(
+		token,
+		`query($term: String!, $first: Int) { searchIssues(term: $term, first: $first) {
+			nodes { id identifier title url description state { name } } } }`,
+		{ term, first }
+	);
+	return data.searchIssues.nodes.map((n): LinearIssueHit => ({
+		id: n.id,
+		ref: n.identifier,
+		title: n.title,
+		url: n.url,
+		description: n.description ?? '',
+		state: n.state?.name ?? ''
+	}));
+}
+
 export const linear: Provider = {
 	id: 'linear',
 	name: 'Linear',

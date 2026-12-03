@@ -113,6 +113,17 @@ export function workbenchTasks(userId) {
 	});
 }
 
+// The steps every Workbench task goes through. A task run moves through them on its own
+// (server/task-runs.ts); any can also be set by hand.
+export const TASK_STEPS = ['todo', 'plan', 'build', 'review', 'pr', 'done'];
+export const taskStatus = (step) => (step === 'todo' ? 'todo' : step === 'done' ? 'done' : 'doing');
+
+/** The user's Workbench state and a way to save it, for task runs. */
+export function taskHost(userId) {
+	const { engine, store } = host(userId);
+	return { state: store.state, changed: () => engine.changed() };
+}
+
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g;
 const githubRepo = (remoteUrl) =>
 	/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(remoteUrl.trim())?.[1] ?? null;
@@ -769,11 +780,21 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				break;
 			case 'tasks': {
 				store.get('workspaces', body.workspaceId);
+				const linear = body.linear
+					? {
+							id: String(body.linear.id),
+							ref: String(body.linear.ref || ''),
+							url: String(body.linear.url || '')
+						}
+					: null;
 				result = {
 					id: id(),
 					workspaceId: body.workspaceId,
-					title: requireText(body.title, 'Task title'),
+					title: requireText(body.title, 'Task title').slice(0, 300),
+					body: String(body.body || '').slice(0, 20000),
+					linear,
 					status: 'todo',
+					step: 'todo',
 					createdAt: now()
 				};
 				store.state.tasks.push(result);
@@ -789,10 +810,11 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				);
 				break;
 			case 'task-status': {
-				if (!['todo', 'doing', 'done'].includes(body.status))
-					throw new Error('Invalid task status');
+				// A move by hand, to any step; status is what the Corpus dashboard counts.
+				if (!TASK_STEPS.includes(body.step)) throw new Error('Invalid task step');
 				result = store.get('tasks', body.id);
-				result.status = body.status;
+				result.step = body.step;
+				result.status = taskStatus(body.step);
 				// Lets the Corpus dashboard count workbench tasks in its completed-today stats.
 				result.completedAt = body.status === 'done' ? (result.completedAt ?? now()) : null;
 				engine.changed();
@@ -1022,7 +1044,9 @@ export function conductorChat(userId, chatId) {
 		workspaceId: chat.workspaceId,
 		lastAgentText: last?.text ?? null,
 		lastAgentAt: last?.at ?? null,
-		lastAgentName: chat.members.find((m) => m.id === last?.memberId)?.name ?? null
+		lastAgentName: chat.members.find((m) => m.id === last?.memberId)?.name ?? null,
+		// A reviewer is at work: the thread is in its review step.
+		reviewing: chat.members.some((m) => m.mode === 'review' && m.status === 'running')
 	};
 }
 

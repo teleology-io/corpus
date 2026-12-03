@@ -704,6 +704,9 @@ export class Store {
 		this.state = legacy ??
 			this.disk.load() ?? { projects: [], workspaces: [], environments: [], chats: [], tasks: [] };
 		for (const c of this.state.chats) migrateChat(c);
+		// Tasks from before steps: In progress becomes Build.
+		for (const t of this.state.tasks)
+			t.step ??= t.status === 'doing' ? 'build' : t.status === 'done' ? 'done' : 'todo';
 		for (const e of this.state.environments)
 			if (e.busy) {
 				e.busy = false;

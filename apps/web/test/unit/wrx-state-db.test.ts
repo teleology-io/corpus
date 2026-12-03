@@ -63,7 +63,8 @@ describe('Workbench state on disk', () => {
 		expect(fs.existsSync(path.join(dir, 'state.json'))).toBe(false);
 		expect(fs.existsSync(path.join(dir, 'state.json.bak'))).toBe(true);
 		const again = open();
-		expect(again.state.tasks).toEqual([{ id: 't1' }]);
+		// Loading gives a task from before steps its step.
+		expect(again.state.tasks).toEqual([{ id: 't1', step: 'todo' }]);
 		expect(again.state.chats[0].messages).toHaveLength(2);
 	});
 
@@ -87,7 +88,7 @@ describe('Workbench state on disk', () => {
 		legacy({ ...base, chats: [], tasks: [{ id: 'old' }] });
 		const past = Date.now() / 1000 - 3600;
 		fs.utimesSync(path.join(dir, 'state.json'), past, past);
-		expect(open().state.tasks).toEqual([{ id: 'kept' }]);
+		expect(open().state.tasks).toEqual([{ id: 'kept', step: 'todo' }]);
 	});
 
 	it('saves appended messages, streaming edits and deletions', () => {

@@ -8,7 +8,12 @@ export * from './types';
 export * from './diff';
 export * from './github-pr';
 export { githubOutcome, pullHeads, type GithubOutcomeNode, type PullHead } from './github';
-export { linearOutcome, type LinearOutcomeNode } from './linear';
+export {
+	linearOutcome,
+	searchLinearIssues,
+	type LinearIssueHit,
+	type LinearOutcomeNode
+} from './linear';
 export * from './google';
 export * from './slack';
 export * from './ical';

@@ -170,7 +170,7 @@ export async function availableRepos(settings: {
 }
 
 /** The agents on a ticket thread: the Builder leads; your reviewers check its work before the PR. */
-function ticketTeam(userId: string, preReview: boolean) {
+export function ticketTeam(userId: string, preReview: boolean) {
 	// Full access: the Builder runs tests, builds and git in its worktrees (bypassPermissions).
 	const builder = {
 		provider: 'claude',
@@ -598,7 +598,7 @@ function ticketAgent(
 	return out;
 }
 
-async function githubToken(userId: string) {
+export async function githubToken(userId: string) {
 	const [c] = await db
 		.select()
 		.from(conn)
@@ -614,7 +614,7 @@ const MAX_DIFF = 60_000;
  * Writes the PR description (What / Why / How) from the ticket and the branch's diff, with a
  * one-shot, tool-less Claude run. Falls back to a plain template from the agent's summary.
  */
-async function prDescription(input: {
+export async function prDescription(input: {
 	ticket: { title: string; url: string; ref: string | null };
 	ticketBody: string | null;
 	summary: string | null;

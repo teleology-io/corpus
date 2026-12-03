@@ -1153,8 +1153,9 @@
 }
 .wrx .task-board {
 	display: grid;
-	grid-template-columns: repeat(3, 1fr);
-	gap: 18px;
+	grid-template-columns: repeat(6, minmax(170px, 1fr));
+	gap: 12px;
+	overflow-x: auto;
 }
 .wrx .task-column {
 	border: 1px solid var(--border);
@@ -1182,7 +1183,10 @@
 	background: var(--bg-hover);
 	border-radius: 50%;
 }
-.wrx .task-dot.doing {
+.wrx .task-dot.plan,
+.wrx .task-dot.build,
+.wrx .task-dot.review,
+.wrx .task-dot.pr {
 	background: var(--accent);
 }
 .wrx .task-dot.done {
@@ -1205,6 +1209,51 @@
 	padding: 5px;
 	margin-top: 13px;
 	width: auto;
+}
+.wrx .task-card.blocked {
+	border-color: var(--error);
+}
+.wrx .task-ref {
+	color: var(--muted);
+	font-family: var(--font-mono, monospace);
+}
+.wrx .task-state {
+	display: block;
+	margin-top: 8px;
+	font-size: 10px;
+	color: var(--muted);
+}
+.wrx .task-state.waiting {
+	color: var(--warning);
+}
+.wrx .task-state.blocked {
+	color: var(--error);
+}
+.wrx .task-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	margin-top: 10px;
+	font-size: 10px;
+}
+.wrx .linear-results {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 220px;
+	overflow-y: auto;
+	margin-bottom: 12px;
+}
+.wrx .linear-hit {
+	display: flex;
+	gap: 8px;
+	align-items: baseline;
+	text-align: left;
+	justify-content: flex-start;
+}
+.wrx .linear-hit small {
+	margin-left: auto;
+	color: var(--muted);
 }
 .wrx .task-empty {
 	border: 1px dashed var(--border);
@@ -2045,7 +2094,10 @@ html.dark .wrx .terminal-slot {
 .wrx .task-dot.done {
 	background: var(--success);
 }
-.wrx .task-dot.doing {
+.wrx .task-dot.plan,
+.wrx .task-dot.build,
+.wrx .task-dot.review,
+.wrx .task-dot.pr {
 	background: var(--warning);
 }
 .wrx .composer,

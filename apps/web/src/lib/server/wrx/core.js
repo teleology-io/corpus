@@ -150,7 +150,7 @@ export const agentEnv = (env = process.env) => {
 };
 const missingCli = (provider) =>
 	provider === 'codex'
-		? 'Codex CLI not found on this computer. Install it (npm install -g @openai/codex) or the Codex editor extension, then try again. Connections shows what Workbench can find.'
+		? 'Codex CLI not found on this computer. Install it (npm install -g @openai/codex) or the Codex editor extension, then try again. Settings shows what Workbench can find.'
 		: 'Claude Code CLI not found on this computer. Install it (see claude.com/claude-code), run claude auth login, then try again.';
 export function dockerEnv(profile) {
 	const env = hostEnv();
@@ -705,8 +705,17 @@ export class Store {
 			this.disk.load() ?? { projects: [], workspaces: [], environments: [], chats: [], tasks: [] };
 		for (const c of this.state.chats) migrateChat(c);
 		// Tasks from before steps: In progress becomes Build.
-		for (const t of this.state.tasks)
+		for (const t of this.state.tasks) {
 			t.step ??= t.status === 'doing' ? 'build' : t.status === 'done' ? 'done' : 'todo';
+			// Runs from before several repositories per task.
+			if (t.run && !t.run.repos) {
+				const { repo, branch, base, pr, ...rest } = t.run;
+				t.run = {
+					...rest,
+					repos: [{ workspaceId: rest.workspaceId, name: repo, branch, base, pr }]
+				};
+			}
+		}
 		for (const e of this.state.environments)
 			if (e.busy) {
 				e.busy = false;

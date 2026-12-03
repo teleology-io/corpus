@@ -793,6 +793,11 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 					title: requireText(body.title, 'Task title').slice(0, 300),
 					body: String(body.body || '').slice(0, 20000),
 					linear,
+					kickoff: String(body.kickoff || '').slice(0, 20000),
+					repoPaths: Array.isArray(body.repoPaths) ? body.repoPaths.map(String).slice(0, 20) : [],
+					readyWhen: body.readyWhen === 'ci_green' ? 'ci_green' : 'draft_pr',
+					preReview: body.preReview !== false,
+					skipPlan: body.skipPlan === true,
 					status: 'todo',
 					step: 'todo',
 					createdAt: now()
@@ -816,7 +821,7 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				result.step = body.step;
 				result.status = taskStatus(body.step);
 				// Lets the Corpus dashboard count workbench tasks in its completed-today stats.
-				result.completedAt = body.status === 'done' ? (result.completedAt ?? now()) : null;
+				result.completedAt = body.step === 'done' ? (result.completedAt ?? now()) : null;
 				engine.changed();
 				break;
 			}

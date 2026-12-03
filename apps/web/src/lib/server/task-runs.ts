@@ -1,7 +1,8 @@
 // Task runs: a Workbench task worked by agents through the same steps every time. Start opens a
-// thread in a new worktree with a Builder and two reviewers; the task then moves on its own:
-// Plan (waits for the human's OK) → Build → Review (a reviewer is at work) → PR (pushed, draft PR
-// opened) → Done (CI passed, or the PR closed). Like Conductor, it reads the Builder's closing
+// thread with a new worktree per chosen repository, a Builder and (unless the task skips review) two
+// reviewers; the task then moves on its own: Plan (waits for the human's OK unless the task skips it)
+// → Build → Review (a reviewer is at work) → PR (pushed, one PR per changed repository) → Done (a draft
+// PR is up, or CI passed on every PR, as the task says; or the PRs closed). Like Conductor, it reads the Builder's closing
 // `TASK:` line and reuses Conductor's team, PR description and GitHub calls. Tasks themselves live in
 // Workbench state (wrx), not in the database.
 import { error } from '@sveltejs/kit';
@@ -14,7 +15,7 @@ import {
 	searchLinearIssues,
 	updatePullBody
 } from '@corpus/core/integrations';
-import { githubToken, prDescription, ticketTeam } from './conductor';
+import { conductorSettings, githubToken, prDescription, ticketTeam } from './conductor';
 import {
 	conductorChat,
 	conductorDiff,
@@ -28,13 +29,19 @@ import {
 
 type Step = 'todo' | 'plan' | 'build' | 'review' | 'pr' | 'done';
 type Pr = { owner: string; repo: string; number: number; url: string };
-type Run = {
-	chatId: string;
+/** One repository of a run: its worktree, branch and PR. */
+type RepoRun = {
 	workspaceId: string;
-	repo: string;
+	name: string;
 	branch: string | null;
 	base: string | null;
 	pr: Pr | null;
+};
+type Run = {
+	chatId: string;
+	/** The thread's workspace: the first repository's worktree. */
+	workspaceId: string;
+	repos: RepoRun[];
 	/** 'plan': the Builder posted its plan and waits for the human's go. */
 	waiting: 'plan' | null;
 	blocked: string | null;
@@ -50,6 +57,13 @@ type Task = {
 	title: string;
 	body?: string;
 	linear?: { id: string; ref: string; url: string } | null;
+	/** The human's own words for the agent: a plan or a sharper definition, sent word for word. */
+	kickoff?: string;
+	/** Repositories picked when the task was added; Start asks when empty and there are several. */
+	repoPaths?: string[];
+	readyWhen?: 'draft_pr' | 'ci_green';
+	preReview?: boolean;
+	skipPlan?: boolean;
 	status: string;
 	step: Step;
 	completedAt?: string | null;
@@ -126,46 +140,84 @@ export async function taskRepos(userId: string, workspaceId: string) {
 	return (await conductorRepos(p.path).catch(() => [])) as { path: string; name: string }[];
 }
 
-export async function startTask(userId: string, taskId: string, repoPath?: string) {
+export async function startTask(userId: string, taskId: string, repoPaths: string[] = []) {
 	const { h, t } = find(userId, taskId);
 	if (t.run && conductorChat(userId, t.run.chatId)) error(409, 'Agents are already on this task');
 	const previous = t.run;
-	let path = '';
+	let chosen: string[] = [];
+	let available: { path: string; name: string }[] = [];
 	if (!previous) {
-		const repos = await taskRepos(userId, t.workspaceId);
-		path = repoPath || (repos.length === 1 ? repos[0]!.path : '');
-		if (!path) error(400, 'Choose a repository');
-		if (!repos.some((r) => r.path === path)) error(400, 'Unknown repository');
+		available = await taskRepos(userId, t.workspaceId);
+		chosen = repoPaths.length
+			? repoPaths
+			: t.repoPaths?.length
+				? t.repoPaths
+				: available.length === 1
+					? [available[0]!.path]
+					: [];
+		if (!chosen.length) error(400, 'Choose at least one repository');
+		const allowed = new Set(available.map((r) => r.path));
+		if (chosen.some((p) => !allowed.has(p))) error(400, 'Unknown repository');
+		t.repoPaths = chosen;
 	}
+	const defaults = await conductorSettings(userId);
+	const readyWhen = t.readyWhen ?? defaults.readyWhen;
+	const preReview = t.preReview ?? defaults.preReview;
 	const ref = t.linear?.ref || null;
+	const repoLines = previous
+		? []
+		: chosen.map((p) => `- ${available.find((r) => r.path === p)?.name ?? p} (${p})`);
+	const prs = (previous?.repos ?? []).flatMap((r) => (r.pr ? [`${r.pr.repo}#${r.pr.number}`] : []));
+	// Workbench wakes every @handle in a message, so break the ones in text the human didn't aim at us.
+	const quiet = (text: string) => text.slice(0, 20000).replace(/@(?=[a-z0-9])/gi, '@\u200b');
+	let n = 0;
 	const prompt = [
 		`Work this task${ref ? ` (${ref})` : ''}: ${t.title}`,
 		...(t.linear?.url ? [t.linear.url] : []),
-		// Workbench wakes every @handle in a message, so break the ones in the description.
-		...(t.body?.trim()
-			? ['', 'Description:', t.body.slice(0, 20000).replace(/@(?=[a-z0-9])/gi, '@​')]
+		...(t.body?.trim() ? ['', 'Description:', quiet(t.body)] : []),
+		...(t.kickoff?.trim()
+			? [
+					'',
+					'From me, word for word (follow it over the description where they differ):',
+					quiet(t.kickoff)
+				]
+			: []),
+		...(repoLines.length > 1
+			? [
+					'',
+					'Repositories for this task (the first is your working directory; edit the others in their worktrees as listed in your context):',
+					...repoLines
+				]
 			: []),
 		...(previous
 			? [
 					'',
-					`A previous agent thread on this task was removed. Its changes may already be in this worktree${previous.pr ? ` and in ${previous.pr.repo}#${previous.pr.number}` : ''}. Review what is already changed and continue from there.`
+					`A previous agent thread on this task was removed. Its changes may already be in these worktrees${prs.length ? ` and in ${prs.join(', ')}` : ''}. Review what is already changed and continue from there.`
 				]
 			: []),
 		'',
 		'Work in these steps:',
-		"1. Plan. Inspect the code, then post a short plan: what you'll change and where, and how you'll check it. Don't edit files yet. End that reply with a last line that is exactly `TASK: PLAN`, then wait for my go.",
-		"2. Build. Once I approve the plan, implement it and keep the change focused. You have full shell access: run the tests, type checks and builds that cover your change, and fix what fails. Commit if you like, but stay on your branch and don't push or open PRs: Workbench pushes and opens a draft PR when you finish.",
+		...(t.skipPlan
+			? []
+			: [
+					`${++n}. Plan. Inspect the code, then post a short plan: what you'll change and where, and how you'll check it. Don't edit files yet. End that reply with a last line that is exactly \`TASK: PLAN\`, then wait for my go.`
+				]),
+		`${++n}. Build. ${t.skipPlan ? 'Inspect the code, then implement the task' : 'Once I approve the plan, implement it'} and keep the change focused. You have full shell access: run the tests, type checks and builds that cover your change, and fix what fails. Commit if you like, but stay on your branch and don't push or open PRs: Workbench pushes and opens ${readyWhen === 'draft_pr' ? 'a draft PR' : 'a PR ready for review'} per changed repository when you finish.`,
 		// In code spans so this opening message wakes only the Builder, not the reviewers.
-		'3. Review. Once the change is done and checked, ask `@integrator` and `@breaker` to review, in one message that mentions them (plain @mentions, not in code formatting). List every file you changed (absolute paths) and what each change does; they can read files but cannot run git. Address what they raise, or say why not. You have the last word: never end the thread on their reply.',
-		'4. Finish. End your final reply with a short summary of what changed, then a last line that is exactly `TASK: DONE`.',
+		...(preReview
+			? [
+					`${++n}. Review. Once the change is done and checked, ask \`@integrator\` and \`@breaker\` to review, in one message that mentions them (plain @mentions, not in code formatting). List every file you changed (absolute paths) and what each change does; they can read files but cannot run git. Address what they raise, or say why not. You have the last word: never end the thread on their reply.`
+				]
+			: []),
+		`${n + 1}. Finish. End your final reply with a short summary of what changed, then a last line that is exactly \`TASK: DONE\`.`,
 		'',
 		'If you need a decision from me at any point, end with `TASK: BLOCKED <your question>`.'
 	].join('\n');
 	let started;
 	try {
 		started = await conductorStart(userId, {
-			repoPaths: path ? [path] : [],
-			workspaceIds: previous ? [previous.workspaceId] : [],
+			repoPaths: chosen,
+			workspaceIds: previous ? previous.repos.map((r) => r.workspaceId) : [],
 			branch: `task/${
 				(ref ?? t.title)
 					.toLowerCase()
@@ -175,20 +227,25 @@ export async function startTask(userId: string, taskId: string, repoPath?: strin
 			}-${t.id.slice(0, 6)}`,
 			title: ref ? `${ref} ${t.title}` : t.title,
 			prompt,
-			team: ticketTeam(userId, true)
+			team: ticketTeam(userId, preReview)
 		});
 	} catch (e) {
 		error(400, e instanceof Error ? e.message : 'Couldn’t start agents');
 	}
-	const r = started.repos?.[0];
-	if (!previous && !r) error(500, 'No worktree was made for the task');
+	const made = started.repos ?? [];
+	if (!previous && !made.length) error(500, 'No worktree was made for the task');
+	t.readyWhen = readyWhen;
+	t.preReview = preReview;
 	t.run = {
 		...(previous ?? {
-			workspaceId: r!.workspaceId,
-			repo: r!.name,
-			branch: r!.branch,
-			base: r!.base,
-			pr: null,
+			workspaceId: made[0]!.workspaceId,
+			repos: made.map((r) => ({
+				workspaceId: r.workspaceId,
+				name: r.name,
+				branch: r.branch,
+				base: r.base,
+				pr: null
+			})),
 			summary: null,
 			ciCheckedAt: 0
 		}),
@@ -198,8 +255,15 @@ export async function startTask(userId: string, taskId: string, repoPath?: strin
 		autoFixes: 0,
 		handledAt: null
 	};
-	move(h, t, 'plan');
+	move(h, t, t.skipPlan ? 'build' : 'plan');
 	watch(userId);
+}
+
+/** Removes a task. Its thread, worktrees and PRs stay. */
+export function deleteTask(userId: string, taskId: string) {
+	const { h, t } = find(userId, taskId);
+	h.state.tasks = (h.state.tasks as Task[]).filter((x) => x !== t);
+	h.changed();
 }
 
 export function approvePlan(userId: string, taskId: string) {
@@ -292,68 +356,100 @@ function advance(userId: string, h: Host, t: Task) {
 			"You stopped without a closing `TASK:` line. If you're still working, keep going."
 		);
 	}
-	if (t.step === 'pr' && run.pr && !run.blocked && Date.now() - run.ciCheckedAt > CI_EVERY_MS)
+	if (
+		t.step === 'pr' &&
+		run.repos.some((r) => r.pr) &&
+		!run.blocked &&
+		Date.now() - run.ciCheckedAt > CI_EVERY_MS
+	)
 		background(userId, h, t, () => checkCi(userId, h, t));
 }
 
-/** Commits and pushes the worktree, then opens a draft PR (or updates the one it has). */
+/**
+ * Commits and pushes each worktree, then opens a PR per changed repository (or updates the one it
+ * has). A draft-PR task is Done once its PRs are up; otherwise CI decides.
+ */
 async function publish(userId: string, h: Host, t: Task) {
 	const run = t.run!;
-	if (!run.branch) throw new Error('The task isn’t in a Git worktree, so there is nothing to push');
 	const ref = t.linear?.ref || null;
 	const title = ref ? `${ref}: ${t.title}` : t.title;
-	const pushed = await conductorPush(userId, run.workspaceId, title, run.base);
-	if (!pushed.changed) throw new Error('The agent didn’t change anything');
-	if (!pushed.repo) throw new Error(`${run.repo} isn’t a GitHub repository`);
-	const [owner, repo] = pushed.repo.split('/') as [string, string];
-	const body = await prDescription({
-		ticket: { title: t.title, url: t.linear?.url ?? '', ref },
-		ticketBody: t.body || null,
-		summary: run.summary,
-		repo: pushed.repo,
-		diff: await conductorDiff(userId, run.workspaceId, run.base),
-		related: []
-	});
+	const draft = (t.readyWhen ?? 'draft_pr') === 'draft_pr';
 	const token = await githubToken(userId);
-	if (run.pr)
-		await updatePullBody(token, run.pr, body).catch((e) => console.error('task PR body', e));
-	else {
-		const pr = await createPull(
-			token,
-			{ owner, repo },
-			{ title, head: run.branch, base: run.base || 'main', body, draft: true }
-		);
-		run.pr = { owner, repo, number: pr.number, url: pr.url };
+	const related = run.repos.flatMap((r) => (r.pr ? [r.pr] : []));
+	let changed = 0;
+	for (const r of run.repos) {
+		if (!r.branch) continue;
+		const pushed = await conductorPush(userId, r.workspaceId, title, r.base);
+		if (!pushed.changed) continue;
+		if (!pushed.repo) throw new Error(`${r.name} isn’t a GitHub repository`);
+		changed++;
+		const [owner, repo] = pushed.repo.split('/') as [string, string];
+		const body = await prDescription({
+			ticket: { title: t.title, url: t.linear?.url ?? '', ref },
+			ticketBody: t.body || null,
+			summary: run.summary,
+			repo: pushed.repo,
+			diff: await conductorDiff(userId, r.workspaceId, r.base),
+			related: related.filter((p) => p !== r.pr).map((p) => p.url)
+		});
+		if (r.pr)
+			await updatePullBody(token, r.pr, body).catch((e) => console.error('task PR body', e));
+		else {
+			const pr = await createPull(
+				token,
+				{ owner, repo },
+				{ title, head: r.branch, base: r.base || 'main', body, draft }
+			);
+			r.pr = { owner, repo, number: pr.number, url: pr.url };
+			related.push(r.pr);
+		}
+		h.changed();
 	}
+	if (!run.repos.some((r) => r.branch))
+		throw new Error('The task isn’t in a Git worktree, so there is nothing to push');
+	if (!changed && !run.repos.some((r) => r.pr)) throw new Error('The agent didn’t change anything');
 	run.ciCheckedAt = Date.now();
-	h.changed();
+	if (draft) move(h, t, 'done');
+	else h.changed();
 }
 
-/** Done once every check on the PR passed (or the PR closed); a failure goes back to Build. */
+/** Done once every check on every PR passed (or the PRs closed); a failure goes back to Build. */
 async function checkCi(userId: string, h: Host, t: Task) {
 	const run = t.run!;
 	run.ciCheckedAt = Date.now();
-	const d = await pullDetails(await githubToken(userId), run.pr!);
-	if (d.state !== 'open') return move(h, t, 'done');
-	const failed = d.checks.filter(
-		(c) =>
-			c.status === 'completed' && !['success', 'neutral', 'skipped'].includes(c.conclusion ?? '')
+	const token = await githubToken(userId);
+	const prs = run.repos.flatMap((r) => (r.pr ? [r.pr] : []));
+	const details = await Promise.all(prs.map((pr) => pullDetails(token, pr)));
+	const open = details.filter((d) => d.state === 'open');
+	if (!open.length) return move(h, t, 'done');
+	const failed = details.flatMap((d, i) =>
+		d.state !== 'open'
+			? []
+			: d.checks
+					.filter(
+						(c) =>
+							c.status === 'completed' &&
+							!['success', 'neutral', 'skipped'].includes(c.conclusion ?? '')
+					)
+					.map((c) => ({ pr: prs[i]!, name: c.name }))
 	);
 	if (failed.length) {
-		const names = failed.map((x) => x.name).join(', ');
-		const { owner, repo, number } = run.pr!;
+		const where = [...new Set(failed.map((f) => `${f.pr.owner}/${f.pr.repo}#${f.pr.number}`))];
+		const names = failed.map((f) => f.name).join(', ');
 		const sent = run.autoFixes < MAX_AUTO_FIXES;
+		const first = failed[0]!.pr;
 		blocker(
 			userId,
 			h,
 			t,
-			`CI failed on ${repo}#${number}: ${names}`,
-			`CI failed on ${owner}/${repo}#${number}: ${names}. Find out why (\`gh pr checks ${number} --repo ${owner}/${repo}\` and \`gh run view --log-failed\` if gh is available), fix it in your worktree and run the matching checks locally. Don’t push: Workbench pushes when you finish.`
+			`CI failed on ${where.join(', ')}: ${names}`,
+			`CI failed on ${where.join(', ')}: ${names}. Find out why (\`gh pr checks ${first.number} --repo ${first.owner}/${first.repo}\` and \`gh run view --log-failed\` if gh is available), fix it in your worktree and run the matching checks locally. Don’t push: Workbench pushes when you finish.`
 		);
 		if (sent) move(h, t, 'build');
 		return;
 	}
-	if (d.checks.length && d.checks.every((c) => c.status === 'completed')) move(h, t, 'done');
+	if (open.every((d) => d.checks.length && d.checks.every((c) => c.status === 'completed')))
+		move(h, t, 'done');
 	else h.changed();
 }
 

@@ -96,6 +96,8 @@
 
 	// Repositories picked for the ticket about to start, by path.
 	let chosen = $state<Record<string, boolean>>({});
+	// The human's own words for the agents at Start: a plan or a sharper definition.
+	let kickoff = $state('');
 	const chosenPaths = $derived(data.repos.filter((r) => chosen[r.path]).map((r) => r.path));
 	const canStart = (c: ConductorCard) =>
 		c.kind === 'ticket' && !c.chatId && (c.column === 'inbox' || c.column === 'today');
@@ -103,6 +105,7 @@
 	function select(card: ConductorCard) {
 		selectedId = card.id;
 		note = '';
+		kickoff = '';
 		chosen = data.repos.length === 1 ? { [data.repos[0]!.path]: true } : {};
 	}
 
@@ -110,7 +113,12 @@
 		const again = card.chatGone;
 		const names = data.repos.filter((r) => chosen[r.path]).map((r) => r.name);
 		if (
-			await post({ action: 'start', cardId: card.id, ...(again ? {} : { repoPaths: chosenPaths }) })
+			await post({
+				action: 'start',
+				cardId: card.id,
+				kickoff,
+				...(again ? {} : { repoPaths: chosenPaths })
+			})
 		)
 			toast(again ? 'Conversation relaunched' : 'Agents started', {
 				tone: 'success',
@@ -540,14 +548,25 @@
 					{:else if selected.repos.length}
 						<p class="text-xs text-muted">Working in {selected.repos.join(', ')}</p>
 					{/if}
-					<label class="block text-sm font-semibold"
-						>Add a note<textarea
-							bind:value={note}
-							rows="3"
-							placeholder="Share feedback, request changes, or add context…"
-							class="mt-2 w-full rounded-lg border border-line bg-surface p-3 text-sm font-normal"
-						></textarea></label
-					>
+					{#if canStart(selected) || selected.chatGone}
+						<label class="block text-sm font-semibold"
+							>Kickstart prompt <span class="font-normal text-muted">(optional)</span><textarea
+								bind:value={kickoff}
+								rows="4"
+								placeholder="A plan, a sharper definition, or how you want it done. Sent to the agents word for word."
+								class="mt-2 w-full rounded-lg border border-line bg-surface p-3 text-sm font-normal"
+							></textarea></label
+						>
+					{:else}
+						<label class="block text-sm font-semibold"
+							>Add a note<textarea
+								bind:value={note}
+								rows="3"
+								placeholder="Share feedback, request changes, or add context…"
+								class="mt-2 w-full rounded-lg border border-line bg-surface p-3 text-sm font-normal"
+							></textarea></label
+						>
+					{/if}
 				{/if}
 			</div>
 			<div class="flex flex-wrap justify-end gap-2 border-t border-line p-5">

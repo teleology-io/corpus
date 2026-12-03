@@ -187,7 +187,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		return `<div class="switcher-body"><div class="modal-title"><h2>Switch workspace</h2></div><nav class="switcher-tree" aria-label="Projects">${
 			tree ||
 			`<div class="switcher-empty"><p>Add your first project</p><button class="primary" data-action="project">${icon('plus')}Add project</button></div>`
-		}</nav><div class="sidebar-bottom">${tree ? `<button data-action="project">${icon('plus')}Add project</button>` : ''}<button data-action="search">${icon('search')}Search</button><button data-action="environments">${icon('box')}Environments<span>${state.environments.length}</span></button><button data-action="computers">${icon('terminal')}Computers</button><button data-action="settings">${icon('settings')}Connections</button></div></div>`;
+		}</nav><div class="sidebar-bottom">${tree ? `<button data-action="project">${icon('plus')}Add project</button>` : ''}<button data-action="search">${icon('search')}Search</button><button data-action="environments">${icon('box')}Environments<span>${state.environments.length}</span></button><button data-action="computers">${icon('terminal')}Computers</button><button data-action="settings">${icon('settings')}Settings</button></div></div>`;
 	}
 	function chooseWorkspace(id) {
 		stopDictation();
@@ -949,7 +949,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const draft = drafts.get(chatId) || '';
 		return `<div class="agent-layout"><div class="conversation-list">${conversationListHtml(chats, chat)}</div><section class="conversation-main">${
 			chat
-				? `<div class="chat-heading"><button class="square conversations-toggle" data-action="conversations" aria-label="Conversations" aria-haspopup="dialog">${icon('menu')}${chats.some((c) => c.id !== chat.id && c.members.some((m) => m.status === 'running')) ? '<i class="live-dot"></i>' : ''}</button><div class="chat-title"><h3>${esc(chat.title)}</h3><small>${chat.members.length} agent${chat.members.length === 1 ? '' : 's'} · ${esc(running ? 'working' : chat.status)}${chat.members.some((m) => m.costUsd) ? ` · ${money(chat.members.reduce((s, m) => s + (m.costUsd || 0), 0))}` : ''}</small></div><div class="roster">${chat.members.map((m) => `<button class="member ${m.status}${m.live ? ' live' : ''}" data-member="${m.id}" title="${esc(`${m.name} (@${m.handle}) · ${m.provider} / ${MODE_LABELS[m.mode]}${m.live ? ' · session open, background tasks can wake it' : ''}${m.role ? `\n${m.role}` : ''}`)}">${avatar(m)}<span>${esc(m.name)}</span>${m.id === chat.leadId ? '<em title="Thread lead">★</em>' : ''}<i class="member-state"></i></button>`).join('')}${btn('Add agent', 'add-member', 'plus')}${running || queued.length || chat.members.some((m) => m.live) ? btn('Stop', 'cancel', 'check') : ''}<button class="square" data-action="export-chat" aria-label="Export thread" title="Export thread: every message, tool call and memory fact as JSON">${icon('download')}</button><button class="square" data-action="conversation-fullscreen" aria-label="${conversationFullscreen ? 'Minimize conversation' : 'Expand conversation to full screen'}" aria-pressed="${conversationFullscreen}" title="${conversationFullscreen ? 'Return to normal view' : 'Full screen'}">${icon(conversationFullscreen ? 'minimize' : 'expand')}</button></div></div><div id="transcript" class="transcript">${chat.partial ? '<div class="empty"><p class="muted">Loading conversation…</p></div>' : `${hidden > 0 ? `<div class="earlier"><button class="text-button" data-action="earlier">Show earlier messages (${hidden} more)</button></div>` : ''}${!chat.messages.length ? `<div class="empty thread-welcome"><span class="logo">✻</span><h3>What should the team work on?</h3><p>Messages go to the thread lead, <b>@${esc(member(chat, chat.leadId)?.handle || '')}</b>, unless you @mention someone.<br>Agents hand work to each other with @mentions. Read-only agents work in parallel; agents that edit files take turns.</p><div class="tips"><span><kbd>@</kbd> mention an agent</span><span><kbd>@all</kbd> everyone</span><span><kbd>/</kbd> commands</span><span><kbd>Esc</kbd> stop</span></div></div>` : chat.messages.map((m) => messageView(chat, m)).join('')}`}${chat.messageAfter > 0 ? `<button class="text-button" data-action="latest">Show latest messages (${chat.messageAfter} newer)</button>` : ''}${
+				? `<div class="chat-heading"><button class="square conversations-toggle" data-action="conversations" aria-label="Conversations" aria-haspopup="dialog">${icon('menu')}${chats.some((c) => c.id !== chat.id && c.members.some((m) => m.status === 'running')) ? '<i class="live-dot"></i>' : ''}</button><div class="chat-title"><h3>${esc(chat.title)}</h3><small>${chat.members.length} agent${chat.members.length === 1 ? '' : 's'} · ${esc(running ? 'working' : chat.status)}${chat.members.some((m) => m.costUsd) ? ` · ${money(chat.members.reduce((s, m) => s + (m.costUsd || 0), 0))}` : ''}</small></div><div class="roster">${chat.members.map((m) => `<button class="member ${m.status}${m.live ? ' live' : ''}" data-member="${m.id}" title="${esc(`${m.name} (@${m.handle}) · ${m.provider} / ${MODE_LABELS[m.mode]}${m.live ? ' · session open, background tasks can wake it' : ''}${m.role ? `\n${m.role}` : ''}`)}">${avatar(m)}<span>${esc(m.name)}</span>${m.id === chat.leadId ? '<em title="Thread lead">★</em>' : ''}<i class="member-state"></i></button>`).join('')}${btn('Add agent', 'add-member', 'plus')}${running || queued.length || chat.members.some((m) => m.live) ? btn('Stop', 'cancel', 'check') : ''}${localStorage.getItem('wrx.exportThread') === '1' ? `<button class="square" data-action="export-chat" aria-label="Export thread" title="Export thread: every message, tool call and memory fact as JSON">${icon('download')}</button>` : ''}<button class="square" data-action="conversation-fullscreen" aria-label="${conversationFullscreen ? 'Minimize conversation' : 'Expand conversation to full screen'}" aria-pressed="${conversationFullscreen}" title="${conversationFullscreen ? 'Return to normal view' : 'Full screen'}">${icon(conversationFullscreen ? 'minimize' : 'expand')}</button></div></div><div id="transcript" class="transcript">${chat.partial ? '<div class="empty"><p class="muted">Loading conversation…</p></div>' : `${hidden > 0 ? `<div class="earlier"><button class="text-button" data-action="earlier">Show earlier messages (${hidden} more)</button></div>` : ''}${!chat.messages.length ? `<div class="empty thread-welcome"><span class="logo">✻</span><h3>What should the team work on?</h3><p>Messages go to the thread lead, <b>@${esc(member(chat, chat.leadId)?.handle || '')}</b>, unless you @mention someone.<br>Agents hand work to each other with @mentions. Read-only agents work in parallel; agents that edit files take turns.</p><div class="tips"><span><kbd>@</kbd> mention an agent</span><span><kbd>@all</kbd> everyone</span><span><kbd>/</kbd> commands</span><span><kbd>Esc</kbd> stop</span></div></div>` : chat.messages.map((m) => messageView(chat, m)).join('')}`}${chat.messageAfter > 0 ? `<button class="text-button" data-action="latest">Show latest messages (${chat.messageAfter} newer)</button>` : ''}${
 						running
 							? `<div class="working"><span class="spark">✻</span>${working.map((m) => `<b>${esc(m.name)}</b>`).join(', ')} ${working.length > 1 ? 'are' : 'is'} working…${queued.length ? ` <span>Up next: ${queued.map((m) => `@${esc(m.handle)}`).join(', ')}</span>` : ''}<span class="esc">esc to stop</span></div>`
 							: queued.length
@@ -2009,7 +2009,9 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['done', 'Done']
 	];
 	// The repositories this workspace's tasks can run in, from /api/workbench-tasks.
-	const taskRuns = { for: null, repos: [] };
+	const taskRuns = { for: null, repos: [], defaults: { readyWhen: 'draft_pr', preReview: true } };
+	// The task whose step menu is open.
+	let taskStepMenu = null;
 	async function tasksApi(body) {
 		const res = await fetch(
 			body
@@ -2029,6 +2031,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	}
 	function taskCard(t) {
 		const run = t.run;
+		const prs = (run?.repos ?? []).filter((r) => r.pr);
 		const active = run && !['todo', 'done'].includes(t.step);
 		const state = !run
 			? ''
@@ -2037,7 +2040,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 				: run.waiting === 'plan'
 					? '<small class="task-state waiting">Plan ready for your OK</small>'
 					: active
-						? `<small class="task-state">${t.step === 'pr' ? (run.pr ? 'Waiting for CI' : 'Opening the PR…') : 'Agents working'}</small>`
+						? `<small class="task-state">${t.step === 'pr' ? (prs.length ? 'Waiting for CI' : 'Opening the PR…') : 'Agents working'}</small>`
 						: '';
 		const actions = [
 			(!run && t.step !== 'done') || run?.blocked?.startsWith('The agent thread was deleted')
@@ -2050,11 +2053,17 @@ export function mountWrx(root, { onSidebar } = {}) {
 			run
 				? `<a class="text-button" href="/workbench?${new URLSearchParams({ workspace: run.workspaceId, tab: 'agents', chat: run.chatId })}">Thread</a>`
 				: '',
-			run?.pr
-				? `<a class="text-button" href="${esc(run.pr.url)}" target="_blank" rel="noreferrer">${esc(run.pr.repo)}#${run.pr.number}</a>`
-				: ''
+			...prs.map(
+				(r) =>
+					`<a class="text-button" href="${esc(r.pr.url)}" target="_blank" rel="noreferrer">${esc(r.pr.repo)}#${r.pr.number}</a>`
+			)
 		].join('');
-		return `<article class="task-card${run?.blocked ? ' blocked' : ''}"><p>${t.linear?.ref ? `<a class="task-ref" href="${esc(t.linear.url)}" target="_blank" rel="noreferrer">${esc(t.linear.ref)}</a> ` : ''}${esc(t.title)}</p>${state}<div class="task-actions">${actions}</div><select data-task="${t.id}" aria-label="Task step">${TASK_STEPS.map(([value, label]) => `<option value="${value}" ${t.step === value ? 'selected' : ''}>${label}</option>`).join('')}</select></article>`;
+		const label = TASK_STEPS.find(([value]) => value === t.step)?.[1] ?? t.step;
+		const menu =
+			taskStepMenu === t.id
+				? `<div class="task-step-menu" role="menu">${TASK_STEPS.map(([value, name]) => `<button type="button" role="menuitemradio" aria-checked="${t.step === value}" data-task-step="${t.id}" data-step="${value}"><i class="task-dot ${value}"></i>${name}</button>`).join('')}</div>`
+				: '';
+		return `<article class="task-card${run?.blocked ? ' blocked' : ''}"><p>${t.linear?.ref ? `<a class="task-ref" href="${esc(t.linear.url)}" target="_blank" rel="noreferrer">${esc(t.linear.ref)}</a> ` : ''}${esc(t.title)}</p>${state}<div class="task-actions">${actions}</div><div class="task-foot"><div class="task-step"><button type="button" class="task-pill" data-task-step-menu="${t.id}" aria-haspopup="menu" aria-expanded="${taskStepMenu === t.id}" aria-label="Task step: ${esc(label)}"><i class="task-dot ${t.step}"></i>${esc(label)}${icon('chevron')}</button>${menu}</div><button type="button" class="square task-delete" data-task-delete="${t.id}" aria-label="Delete task" title="Delete task">×</button></div></article>`;
 	}
 	function tasksView() {
 		if (taskRuns.for !== workspaceId) {
@@ -2062,12 +2071,14 @@ export function mountWrx(root, { onSidebar } = {}) {
 			const id = workspaceId;
 			tasksApi()
 				.then((r) => {
-					if (taskRuns.for === id) taskRuns.repos = r.repos;
+					if (taskRuns.for !== id) return;
+					taskRuns.repos = r.repos;
+					taskRuns.defaults = r.defaults ?? taskRuns.defaults;
 				})
 				.catch(() => {});
 		}
 		const tasks = state.tasks.filter((t) => t.workspaceId === workspaceId);
-		return `<div class="section-title"><div><h2>A clear path forward.</h2><p>Add a task or pick one from Linear. Start hands it to agents: they plan, wait for your OK, build, get it reviewed and open a draft PR.</p></div>${btn('Add task', 'task', 'plus', 'primary')}</div><div class="task-board">${TASK_STEPS.map(
+		return `<div class="section-title"><div><h2>A clear path forward.</h2><p>Add a task or pick one from Linear. Start hands it to agents: they plan, wait for your OK, build, get it reviewed and open a PR.</p></div>${btn('Add task', 'task', 'plus', 'primary')}</div><div class="task-board">${TASK_STEPS.map(
 			([step, title]) =>
 				`<section class="task-column"><h3><i class="task-dot ${step}"></i>${title}<span>${tasks.filter((t) => t.step === step).length}</span></h3>${
 					tasks
@@ -3331,25 +3342,58 @@ export function mountWrx(root, { onSidebar } = {}) {
 			tab = 'runtime';
 			render();
 		},
-		task: () => {
+		task: async () => {
 			let picked = null;
+			const wid = workspaceId;
+			if (taskRuns.for !== wid) {
+				const r = await tasksApi().catch(() => null);
+				if (wid !== workspaceId) return;
+				taskRuns.for = wid;
+				taskRuns.repos = r?.repos ?? [];
+				taskRuns.defaults = r?.defaults ?? taskRuns.defaults;
+			}
+			const { repos, defaults } = taskRuns;
+			const repoField =
+				repos.length > 1
+					? `<fieldset class="task-repos"><legend>Repositories</legend><small>Each gets its own worktree and branch, and a PR if it changes.</small>${repos.map((r) => `<label class="check"><input type="checkbox" name="repoPaths" value="${esc(r.path)}"> ${esc(r.name)} <small>${esc(r.path)}</small></label>`).join('')}</fieldset>`
+					: '';
 			modal(
 				'Add a task',
-				'Write your own, or search Linear and pick an issue.',
-				`<label>Search Linear<input id="linear-term" placeholder="Search issues…" autocomplete="off"></label><div id="linear-results" class="linear-results"></div>${field('What needs doing?', 'title', 'e.g. Add session expiry tests')}<label>Details<textarea name="body" rows="4" placeholder="Optional: what done looks like"></textarea></label>`,
+				'Say what needs doing. Tick Search Linear to find an issue as you type and link it.',
+				`${field('What needs doing?', 'title', 'e.g. Add session expiry tests')}<label class="check"><input type="checkbox" id="linear-on" ${localStorage.getItem('wrx.taskLinear') === '1' ? 'checked' : ''}> Search Linear</label><div id="linear-results" class="linear-results"></div><label>Details<textarea name="body" rows="3" placeholder="Optional: the description, filled in from Linear"></textarea></label><label>Kickstart prompt <small>optional</small><textarea name="kickoff" rows="4" placeholder="A plan, a sharper definition, or how you want it done. Sent to the agents word for word."></textarea></label>${repoField}<fieldset class="task-done"><legend>Done when</legend><label class="check"><input type="radio" name="readyWhen" value="draft_pr" ${defaults.readyWhen === 'draft_pr' ? 'checked' : ''}> A draft PR is up</label><label class="check"><input type="radio" name="readyWhen" value="ci_green" ${defaults.readyWhen === 'ci_green' ? 'checked' : ''}> The PR is ready for review and CI passes</label><label class="check"><input type="checkbox" name="preReview" ${defaults.preReview ? 'checked' : ''}> Review before the PR (Integrator and Breaker)</label><label class="check"><input type="checkbox" name="skipPlan"> Skip plan approval: start building straight away</label></fieldset>`,
 				'Add task',
-				(body) => api('tasks', { ...body, workspaceId, linear: picked })
+				(body, form) =>
+					api('tasks', {
+						title: body.title,
+						body: body.body,
+						kickoff: body.kickoff,
+						repoPaths: form.getAll('repoPaths'),
+						readyWhen: body.readyWhen,
+						preReview: form.has('preReview'),
+						skipPlan: form.has('skipPlan'),
+						workspaceId: wid,
+						linear: picked
+					})
 			);
+			const form = $('#modal-form');
+			// form.title is the form's own title attribute, so look the fields up by name.
+			const title = form.elements.namedItem('title');
+			const toggle = $('#linear-on');
 			const results = $('#linear-results');
 			let hits = [];
 			let timer;
-			$('#linear-term').oninput = (event) => {
+			const search = () => {
 				clearTimeout(timer);
-				const term = event.target.value.trim();
-				if (!term) return (results.innerHTML = '');
+				const term = title.value.trim();
+				if (picked || !toggle.checked || !term) {
+					if (!picked) results.innerHTML = '';
+					return;
+				}
 				timer = setTimeout(async () => {
 					try {
 						({ issues: hits } = await tasksApi({ action: 'linear_search', term }));
+						// Unticked or picked while the search ran.
+						if (picked || !toggle.checked) return;
 						results.innerHTML =
 							hits
 								.map(
@@ -3362,15 +3406,26 @@ export function mountWrx(root, { onSidebar } = {}) {
 					}
 				}, 300);
 			};
+			title.oninput = search;
+			toggle.onchange = () => {
+				if (toggle.checked) localStorage.setItem('wrx.taskLinear', '1');
+				else localStorage.removeItem('wrx.taskLinear');
+				picked = null;
+				search();
+				title.focus();
+			};
 			results.onclick = (event) => {
+				if (event.target.closest('[data-unlink]')) {
+					picked = null;
+					search();
+					return title.focus();
+				}
 				const h = hits[event.target.closest('[data-hit]')?.dataset.hit];
 				if (!h) return;
 				picked = { id: h.id, ref: h.ref, url: h.url };
-				const form = $('#modal-form');
-				// form.title is the form's own title attribute, so look the fields up by name.
-				form.elements.namedItem('title').value = h.title;
+				title.value = h.title;
 				form.elements.namedItem('body').value = h.description;
-				results.innerHTML = `<small>Linked to <b>${esc(h.ref)}</b>.</small>`;
+				results.innerHTML = `<small>Linked to <b>${esc(h.ref)}</b>. <button type="button" class="text-button" data-unlink>Unlink</button></small>`;
 			};
 		},
 		diff: async () => {
@@ -3485,7 +3540,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		computers: () => showComputers(),
 		settings: () => {
 			const d = $('#dialog');
-			d.innerHTML = `<div class="modal-title"><h2>Local connections</h2><button class="square" data-close aria-label="Close">×</button></div><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p>${Object.entries(
+			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><h3>Local connections</h3><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p>${Object.entries(
 				state.tools
 			)
 				.map(
@@ -3497,6 +3552,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 				)}<p>Sign in using <code>claude auth login</code> or <code>codex login</code> in your terminal. Installed status does not confirm authentication.</p>`;
 			d.showModal();
 			d.querySelector('[data-close]').onclick = () => d.close();
+			d.querySelector('#setting-export-thread').onchange = (event) => {
+				if (event.target.checked) localStorage.setItem('wrx.exportThread', '1');
+				else localStorage.removeItem('wrx.exportThread');
+				render();
+			};
 		},
 		'copy-path': async () => {
 			await navigator.clipboard.writeText(current().path);
@@ -3546,6 +3606,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (ln) return pickLine(Number(ln.dataset.lnPick), event.shiftKey);
 		const row = event.target.closest('[data-dl-pick]');
 		if (row) return pickChangeRow(Number(row.dataset.dlPick), event.shiftKey);
+		// The task step menu closes on any click outside it.
+		if (taskStepMenu && !event.target.closest('.task-step')) {
+			taskStepMenu = null;
+			render();
+		}
 		// The Files path picker closes on any click outside it.
 		if (files.rootMenu && !event.target.closest('.file-root')) {
 			files.rootMenu = false;
@@ -3662,24 +3727,44 @@ export function mountWrx(root, { onSidebar } = {}) {
 				const taskId = target.dataset.taskStart;
 				const repos = taskRuns.for === workspaceId ? taskRuns.repos : [];
 				const task = state.tasks.find((t) => t.id === taskId);
-				// A folder of repositories: choose which one the task's worktree comes from.
-				if (!task?.run && repos.length > 1)
+				// A folder of repositories and none picked when the task was added: choose them now.
+				if (!task?.run && !task?.repoPaths?.length && repos.length > 1)
 					modal(
 						'Start this task',
-						'Agents get a new worktree of the repository you choose.',
-						select(
-							'Repository',
-							'repoPath',
-							repos.map((r) => `<option value="${esc(r.path)}">${esc(r.name)}</option>`).join('')
-						),
+						'Agents get a new worktree of each repository you choose, and a PR for each one they change.',
+						`<fieldset class="task-repos"><legend>Repositories</legend>${repos.map((r) => `<label class="check"><input type="checkbox" name="repoPaths" value="${esc(r.path)}"> ${esc(r.name)} <small>${esc(r.path)}</small></label>`).join('')}</fieldset>`,
 						'Start',
-						(body) => tasksApi({ action: 'start', taskId, repoPath: body.repoPath })
+						(body, form) => {
+							const repoPaths = form.getAll('repoPaths');
+							if (!repoPaths.length) throw new Error('Choose at least one repository');
+							return tasksApi({ action: 'start', taskId, repoPaths });
+						}
 					);
 				else {
 					await tasksApi({ action: 'start', taskId });
 					toast('Agents started');
 					await refresh();
 				}
+			}
+			if (target.dataset.taskStepMenu) {
+				const id = target.dataset.taskStepMenu;
+				taskStepMenu = taskStepMenu === id ? null : id;
+				return render();
+			}
+			if (target.dataset.taskStep) {
+				taskStepMenu = null;
+				await api('task-status', { id: target.dataset.taskStep, step: target.dataset.step });
+				return await refresh();
+			}
+			if (target.dataset.taskDelete) {
+				const taskId = target.dataset.taskDelete;
+				const task = state.tasks.find((t) => t.id === taskId);
+				confirmDanger(
+					'Delete task?',
+					`<b>${esc(task?.title ?? 'This task')}</b> is removed from the board.${task?.run ? ' Its thread, worktrees and PRs stay.' : ''}`,
+					'Delete task',
+					() => tasksApi({ action: 'delete', taskId })
+				);
 			}
 			if (target.dataset.taskApprove) {
 				await tasksApi({ action: 'approve', taskId: target.dataset.taskApprove });
@@ -3832,16 +3917,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (event.target.id === 'message') {
 			drafts.set(chatId, event.target.value);
 			updateMenu();
-		}
-	});
-	on(root, 'change', async (event) => {
-		if (event.target.dataset.task) {
-			try {
-				await api('task-status', { id: event.target.dataset.task, step: event.target.value });
-				await refresh();
-			} catch (e) {
-				toast(e.message, 'error');
-			}
 		}
 	});
 	on(root, 'submit', async (event) => {

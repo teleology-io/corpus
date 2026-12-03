@@ -6,7 +6,16 @@ type Task = {
 	title: string;
 	status: string;
 	step: string;
-	run?: { waiting: string | null; blocked: string | null; pr: object | null; ciCheckedAt: number };
+	readyWhen?: string;
+	skipPlan?: boolean;
+	preReview?: boolean;
+	repoPaths?: string[];
+	run?: {
+		waiting: string | null;
+		blocked: string | null;
+		repos: { name: string; pr: object | null }[];
+		ciCheckedAt: number;
+	};
 };
 
 const h = vi.hoisted(() => ({
@@ -14,7 +23,10 @@ const h = vi.hoisted(() => ({
 		tasks: [] as Task[],
 		workspaces: [{ id: 'w1', projectId: 'p1' }],
 		projects: [{ id: 'p1', path: '/repo/app', name: 'app' }]
-	},
+	} as Record<string, unknown[]>,
+	prompt: '',
+	team: true,
+	pulls: 0,
 	snap: null as Record<string, unknown> | null,
 	sent: [] as string[],
 	pull: { state: 'open', checks: [] as { name: string; status: string; conclusion: string }[] }
@@ -25,29 +37,48 @@ vi.mock('../../src/lib/server/wrx/index.js', () => ({
 	taskStatus: (step: string) => (step === 'todo' ? 'todo' : step === 'done' ? 'done' : 'doing'),
 	conductorChat: () => h.snap,
 	conductorSend: (_: string, __: string, text: string) => h.sent.push(text),
-	conductorPush: async () => ({ repo: 'acme/app', branch: 'task/x', changed: true }),
+	conductorPush: async (_: string, workspaceId: string) => ({
+		repo: workspaceId === 'wt2' ? 'acme/api' : 'acme/app',
+		branch: 'task/x',
+		changed: true
+	}),
 	conductorDiff: async () => ({ stat: '', log: '', diff: '' }),
-	conductorRepos: async () => [],
-	conductorStart: async () => ({
-		chatId: 'chat1',
-		repos: [{ workspaceId: 'wt1', name: 'app', branch: 'task/x', base: 'main' }]
-	})
+	conductorRepos: async () => [
+		{ path: '/repo/app', name: 'app' },
+		{ path: '/repo/api', name: 'api' }
+	],
+	conductorStart: async (_: string, o: { repoPaths: string[]; prompt: string }) => {
+		h.prompt = o.prompt;
+		return {
+			chatId: 'chat1',
+			repos: o.repoPaths.map((p, i) => ({
+				workspaceId: `wt${i + 1}`,
+				name: p.split('/').pop(),
+				branch: 'task/x',
+				base: 'main'
+			}))
+		};
+	}
 }));
 vi.mock('../../src/lib/server/conductor', () => ({
+	conductorSettings: async () => ({ readyWhen: 'draft_pr', preReview: true }),
 	githubToken: async () => 'token',
 	prDescription: async () => 'body',
-	ticketTeam: () => []
+	ticketTeam: (_: string, preReview: boolean) => ((h.team = preReview), [])
 }));
 vi.mock('@corpus/db', () => ({ db: {}, schema: { integrationConnection: {} } }));
 vi.mock('@corpus/db/connections', () => ({ accessToken: async () => 'token' }));
 vi.mock('@corpus/core/integrations', () => ({
-	createPull: async () => ({ number: 7, url: 'https://github.com/acme/app/pull/7', draft: true }),
+	createPull: async () => {
+		const number = 7 + h.pulls++;
+		return { number, url: `https://github.com/acme/app/pull/${number}`, draft: true };
+	},
 	pullDetails: async () => h.pull,
 	updatePullBody: async () => {},
 	searchLinearIssues: async () => []
 }));
 
-import { approvePlan, startTask, syncTasks } from '../../src/lib/server/task-runs';
+import { approvePlan, deleteTask, startTask, syncTasks } from '../../src/lib/server/task-runs';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 let at = 0;
@@ -67,9 +98,17 @@ describe('task runs', () => {
 		h.sent = [];
 		h.pull = { state: 'open', checks: [] };
 		h.snap = null;
-		task = { id: 'task1', workspaceId: 'w1', title: 'Fix it', status: 'todo', step: 'todo' };
+		h.pulls = 0;
+		task = {
+			id: 'task1',
+			workspaceId: 'w1',
+			title: 'Fix it',
+			status: 'todo',
+			step: 'todo',
+			readyWhen: 'ci_green'
+		};
 		h.state.tasks = [task];
-		await startTask('u', 'task1', '/repo/app');
+		await startTask('u', 'task1', ['/repo/app']);
 		h.snap = { status: 'running', running: true, reviewing: false };
 	});
 
@@ -83,7 +122,7 @@ describe('task runs', () => {
 		expect(h.sent.at(-1)).toContain('Plan approved');
 	});
 
-	it('moves to Review while a reviewer works, then opens a draft PR and finishes on green CI', async () => {
+	it('moves to Review while a reviewer works, then opens a PR and finishes on green CI', async () => {
 		approveAfterPlan();
 		h.snap = { status: 'running', running: true, reviewing: true };
 		syncTasks('u');
@@ -92,7 +131,7 @@ describe('task runs', () => {
 		syncTasks('u');
 		expect(task.step).toBe('pr');
 		await flush();
-		expect(task.run!.pr).toMatchObject({ repo: 'app', number: 7 });
+		expect(task.run!.repos[0]!.pr).toMatchObject({ repo: 'app', number: 7 });
 		task.run!.ciCheckedAt = 0;
 		h.pull.checks = [{ name: 'test', status: 'completed', conclusion: 'success' }];
 		syncTasks('u');
@@ -127,6 +166,70 @@ describe('task runs', () => {
 		reply('TASK: BLOCKED Which table?');
 		syncTasks('u');
 		expect(task.run!.blocked).toBe('Which table?');
+	});
+
+	it('is done once the draft PR is up when the task says so', async () => {
+		task.readyWhen = 'draft_pr';
+		approveAfterPlan();
+		reply('TASK: DONE');
+		syncTasks('u');
+		await flush();
+		expect(task.step).toBe('done');
+	});
+
+	it('opens one PR per repository and waits for CI on all of them', async () => {
+		const multi: Task = {
+			id: 'task2',
+			workspaceId: 'w1',
+			title: 'Both',
+			status: 'todo',
+			step: 'todo',
+			readyWhen: 'ci_green',
+			repoPaths: ['/repo/app', '/repo/api']
+		};
+		h.state.projects = [{ id: 'p1', path: '/repo', name: 'repo', folder: true }];
+		h.state.tasks = [multi];
+		await startTask('u', 'task2');
+		expect(h.prompt).toContain('- api (/repo/api)');
+		reply('TASK: PLAN');
+		syncTasks('u');
+		approvePlan('u', 'task2');
+		reply('TASK: DONE');
+		syncTasks('u');
+		await flush();
+		expect(multi.run!.repos.map((r) => r.pr)).toMatchObject([
+			{ repo: 'app', number: 7 },
+			{ repo: 'api', number: 8 }
+		]);
+		multi.run!.ciCheckedAt = 0;
+		h.pull.checks = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+		syncTasks('u');
+		await flush();
+		expect(multi.step).toBe('done');
+		h.state.projects = [{ id: 'p1', path: '/repo/app', name: 'app' }];
+	});
+
+	it('skips plan approval and review when the task says so', async () => {
+		const quick: Task = {
+			id: 'task3',
+			workspaceId: 'w1',
+			title: 'Quick',
+			status: 'todo',
+			step: 'todo',
+			skipPlan: true,
+			preReview: false
+		};
+		h.state.tasks = [quick];
+		await startTask('u', 'task3');
+		expect(quick.step).toBe('build');
+		expect(h.team).toBe(false);
+		expect(h.prompt).not.toContain('TASK: PLAN');
+		expect(h.prompt).not.toContain('@integrator');
+	});
+
+	it('deletes a task', () => {
+		deleteTask('u', 'task1');
+		expect(h.state.tasks).toHaveLength(0);
 	});
 
 	function approveAfterPlan() {

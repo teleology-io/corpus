@@ -34,7 +34,8 @@ const input = z.discriminatedUnion('action', [
 	z.object({
 		action: z.literal('start'),
 		cardId: z.string().uuid(),
-		repoPaths: z.array(z.string().max(4096)).max(20).optional()
+		repoPaths: z.array(z.string().max(4096)).max(20).optional(),
+		kickoff: z.string().max(20000).optional()
 	}),
 	z.object({
 		action: z.literal('settings'),
@@ -63,7 +64,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			await sendBack(ctx.userId, i.cardId, i.note);
 			break;
 		case 'start':
-			await startTicket(ctx.userId, i.cardId, i.repoPaths);
+			await startTicket(ctx.userId, i.cardId, i.repoPaths, i.kickoff);
 			break;
 		case 'settings':
 			if (i.repoPath !== undefined) await setSetting(ctx.userId, 'conductor.repoPath', i.repoPath);

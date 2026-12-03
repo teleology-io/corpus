@@ -799,7 +799,12 @@ async function checkCi(
 }
 
 /** Gives a ticket its own worktree and agent thread, seeded with the ticket, and moves it to working. */
-export async function startTicket(userId: string, cardId: string, repoPaths: string[] = []) {
+export async function startTicket(
+	userId: string,
+	cardId: string,
+	repoPaths: string[] = [],
+	kickoff = ''
+) {
 	const [row] = await db
 		.select({
 			card,
@@ -851,6 +856,17 @@ export async function startTicket(userId: string, cardId: string, repoPaths: str
 		// so break each @handle with a zero-width space.
 		...(description
 			? ['', 'Description:', description.slice(0, 20000).replace(/@(?=[a-z0-9])/gi, '@\u200b')]
+			: []),
+		// The human's own words at Start: a plan or a sharper definition.
+		...(kickoff.trim()
+			? [
+					'',
+					'From the human, word for word (follow it over the description where they differ):',
+					kickoff
+						.trim()
+						.slice(0, 20000)
+						.replace(/@(?=[a-z0-9])/gi, '@\u200b')
+				]
 			: []),
 		...(repoLines.length
 			? [

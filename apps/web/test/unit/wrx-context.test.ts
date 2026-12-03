@@ -9,6 +9,7 @@ import {
 	ROTATE_TURNS,
 	Store,
 	clientChats,
+	earlierHumanMessages,
 	freshHistory,
 	promptTranscript,
 	turnCosts
@@ -188,7 +189,12 @@ describe('workbench agent context', () => {
 		expect(agentRun.args).not.toContain('--resume');
 		expect(agentRun.prompt).toContain('- Goal: speed up long threads');
 		expect(agentRun.prompt).toContain('@a keep going');
-		expect(agentRun.prompt).not.toContain('old message 0');
+		// The summary covers old message 0, so the transcript leaves it out, but the human's own
+		// words come through verbatim in their own section.
+		const [earlier, latest] = agentRun.prompt.split('Latest thread messages');
+		expect(latest).not.toContain('old message 0');
+		expect(earlier).toContain('word for word, oldest first');
+		expect(earlier).toContain('- old message 0\n');
 		expect(chat.members[0].turns).toBe(1);
 		expect(chat.summaryUpTo).toBe(41);
 	});
@@ -255,7 +261,7 @@ describe('workbench agent context', () => {
 		expect(run.prompt).toContain('old message 30');
 		// Short messages: older ones fill in, up to 30 in all (the 41st is the new one).
 		expect(run.prompt).toContain('old message 11');
-		expect(run.prompt).not.toContain('old message 10');
+		expect(run.prompt.split('Latest thread messages')[1]).not.toContain('old message 10');
 	});
 
 	it('points a fresh session at thread_search when it has Corpus tools', () => {
@@ -275,6 +281,31 @@ describe('workbench agent context', () => {
 		expect(history[0].text).toMatch(/^old message 2[2-4] /);
 		expect(history.at(-1).text).toBe('old message 39');
 		expect(promptTranscript(chat, history).length).toBeLessThanOrEqual(24000);
+	});
+
+	it("carries the human's earlier messages verbatim, newest first within the budget", () => {
+		const chat = longThread();
+		chat.messages.splice(5, 0, { id: 'agent', role: 'agent', text: 'agent reply', at: '' });
+		chat.messages[2].text = 'z'.repeat(5000);
+		const history = chat.messages.slice(-10);
+		const said = earlierHumanMessages(chat, history);
+		expect(said).not.toContain('agent reply');
+		expect(said).not.toContain('old message 30');
+		expect(said.split('\n').at(-1)).toBe('- old message 29');
+		expect(said).toContain(`- ${'z'.repeat(1500)}… [cut; thread_read has the rest]`);
+		chat.messages.push(
+			...Array.from({ length: 20 }, (_, i) => ({
+				id: `big${i}`,
+				role: 'user',
+				text: `big ${i} ${'q'.repeat(1400)}`,
+				at: ''
+			}))
+		);
+		const capped = earlierHumanMessages(chat, chat.messages.slice(-1));
+		expect(capped.length).toBeLessThanOrEqual(12000);
+		expect(capped).toContain('big 18 ');
+		expect(capped).not.toContain('big 0 ');
+		expect(earlierHumanMessages(chat, chat.messages)).toBe('');
 	});
 
 	it('trims the prompt transcript by whole messages', () => {

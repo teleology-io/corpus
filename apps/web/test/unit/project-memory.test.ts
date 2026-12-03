@@ -95,7 +95,7 @@ describe('project memory', () => {
 		expect(mem.get('wa', f.id, () => undefined)).not.toHaveProperty('possiblyStale');
 		expect(mem.forFile('wa', 'src/b.ts')).toEqual([]);
 	});
-	it('briefs pinned, matching and instruction facts within the cap', () => {
+	it('briefs instruction, pinned and matching facts within the cap', () => {
 		const pinned = mem.remember('wa', fact({ text: 'Commit straight to master, no branches.' }));
 		mem.setPinned('wa', pinned.id, true);
 		const match = mem.remember(
@@ -108,9 +108,9 @@ describe('project memory', () => {
 		);
 		mem.remember('wa', fact({ text: 'Unrelated detail about calendar colours.' }));
 		expect(mem.brief('wa', 'how often does the repo index refresh?').map((f) => f.id)).toEqual([
+			told.id,
 			pinned.id,
-			match.id,
-			told.id
+			match.id
 		]);
 		const tight = mem.brief('wa', 'repo index refresh', {
 			maxTokens: estimateTokens(factLine(mem.get('wa', pinned.id))) + 1

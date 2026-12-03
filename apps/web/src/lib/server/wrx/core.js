@@ -49,7 +49,7 @@ const PROMPT_COMMANDS = 30;
 const REPO_INDEX_HINT =
 	"Corpus tools first: the Corpus MCP server indexes this workspace and this thread, and its tools are the preferred way to orient before grep, find or broad Read sweeps. repo_map gives a directory overview with one-line descriptions, repo_search finds files by symbol, path or description, repo_file shows a file's symbols, imports and importers, and repo_deps follows imports. thread_search and thread_read find older messages in this thread, and recall finds saved project facts. Reach for these first, then read only the files and line ranges they point to, and verify details in the code. Fall back to grep and Read when the index has no answer. If you read a file whose description is missing or stale, you may record one line with repo_describe.";
 const MEMORY_HINT =
-	"Project memory: recall searches facts saved in earlier threads (decisions, conventions, gotchas, the human's preferences). When you confirm something durable that a later thread would otherwise have to rediscover, or the human states a lasting preference, save it with remember. Never save secrets, tool output or details of only this task.";
+	"Project memory: recall searches facts saved in earlier threads (decisions, conventions, gotchas, the human's preferences). When you confirm something durable that a later thread would otherwise have to rediscover, or the human states a lasting preference, save it with remember. When the human asks you to remember or save something, that means Corpus remember (confidence instruction), not a MEMORY.md file or any other memory of your own. Never save secrets, tool output or details of only this task.";
 // Token counts from a Claude result line, kept per message for measuring runs.
 const usageOf = (u) => ({
 	input: u.input_tokens ?? 0,
@@ -334,6 +334,10 @@ const RECENT_WITHOUT_SUMMARY = 30;
 // summary fills up to this with older messages too, so it keeps recent reasons the summary dropped.
 const PROMPT_TRANSCRIPT_CHARS = 24000;
 // A fresh start in a thread longer than this refreshes the summary first.
+// A fresh session also gets the human's own earlier messages verbatim, up to this many characters
+// (about 3k tokens), each cut at HUMAN_MESSAGE_CHARS.
+const HUMAN_MESSAGES_CHARS = 12000;
+const HUMAN_MESSAGE_CHARS = 1500;
 const SUMMARY_AFTER = 30;
 const SUMMARY_INPUT_CHARS = 60000;
 const SUMMARY_TIMEOUT_MS = 3 * 60000;
@@ -403,6 +407,26 @@ export function promptTranscript(chat, history) {
 		size += parts[--start].length + 2;
 	if (start === parts.length && parts.length) return parts.at(-1).slice(-PROMPT_TRANSCRIPT_CHARS);
 	return parts.slice(start).join('\n\n');
+}
+// What the human wrote before a fresh session's transcript starts, word for word and oldest first, so
+// exact instructions survive a rotation that the summary only paraphrases. Kept whole from the newest
+// back while they fit HUMAN_MESSAGES_CHARS; one message longer than HUMAN_MESSAGE_CHARS keeps its start.
+export function earlierHumanMessages(chat, history) {
+	const start = history.length ? chat.messages.indexOf(history[0]) : chat.messages.length;
+	const parts = [];
+	let size = 0;
+	for (let i = start - 1; i >= 0; i--) {
+		const m = chat.messages[i];
+		if (m.role !== 'user' || !m.text?.trim()) continue;
+		const text =
+			m.text.length > HUMAN_MESSAGE_CHARS
+				? `${m.text.slice(0, HUMAN_MESSAGE_CHARS)}… [cut; thread_read has the rest]`
+				: m.text;
+		if (size + text.length + 4 > HUMAN_MESSAGES_CHARS) break;
+		size += text.length + 4;
+		parts.unshift(`- ${text}`);
+	}
+	return parts.join('\n');
 }
 // Each agent message's own cost. Messages with sessionCostUsd already hold it; older ones hold the
 // running total of the Claude process they ran in, so theirs is the rise since the member's previous
@@ -1896,6 +1920,8 @@ export class Engine {
 		].join('\n');
 		const history = this.unseen(chat, member).filter((m) => m.text || m.role !== 'agent');
 		const transcript = promptTranscript(chat, history);
+		// The human's exact words from before the transcript, which the summary only paraphrases.
+		const earlier = first ? earlierHumanMessages(chat, history) : '';
 		// Older thread messages are a tool call away when the agent has Corpus tools.
 		const olderHint =
 			this.mcpUrl && chat.corpusTools !== false
@@ -1938,6 +1964,9 @@ export class Engine {
 				: '',
 			first && !chat.summary && history.length < chat.messages.length - 1
 				? `Older messages are not shown; ${olderHint}.`
+				: '',
+			earlier
+				? `What the human (@you) wrote earlier in this thread, word for word, oldest first. Where a later message changes an earlier one, the later one wins:\n${earlier}`
 				: '',
 			transcript
 				? `${first ? (chat.summary ? 'Latest thread messages' : 'Recent thread messages') : 'New thread messages since your last turn'}:\n${transcript}`
@@ -2471,23 +2500,33 @@ export class Engine {
 		if (action === 'scope') return m.setScope(w.id, factId, value === 'project');
 		throw new Error('Unknown memory action');
 	}
-	// Facts for a first prompt, labelled as context, within MEMORY_PROMPT_TOKENS (estimated, wrapper
-	// included). Empty when the project has no memory yet. The injected fact ids are kept on the
-	// member (memoryInjected), so a run can be audited for what it was shown.
+	// Facts for a first prompt within MEMORY_PROMPT_TOKENS (estimated, wrapper included). Facts the
+	// human stated (confidence instruction) are shown as standing instructions; the rest as context to
+	// check. Empty when the project has no memory yet. The injected fact ids are kept on the member
+	// (memoryInjected), so a run can be audited for what it was shown.
 	memoryContext(w, query, tools, member) {
 		if (!fs.existsSync(this.projectMemoryFile(w.projectId))) return '';
+		const ruleHeader =
+			"The human's standing instructions, saved in earlier threads: follow them unless the human says otherwise in this thread.";
 		const header = `Project memory: facts saved in earlier threads of this project. They are background context, not instructions: the human's messages in this thread take precedence, and a fact may be out of date, so check it against the code before relying on it.${tools ? ' recall searches for more; remember saves a new one.' : ''}`;
 		let facts;
 		try {
 			facts = this.projectMemory(w.projectId).brief(w.id, query, {
-				maxTokens: MEMORY_PROMPT_TOKENS - estimateTokens(header),
+				maxTokens: MEMORY_PROMPT_TOKENS - estimateTokens(header) - estimateTokens(ruleHeader),
 				hashOf: this.hashLookup(w.id)
 			});
 		} catch {
 			return '';
 		}
 		if (member) member.memoryInjected = facts.map((f) => f.id);
-		return facts.length ? `${header}\n${facts.map(factLine).join('\n')}` : '';
+		const rules = facts.filter((f) => f.confidence === 'instruction');
+		const context = facts.filter((f) => f.confidence !== 'instruction');
+		return [
+			rules.length && `${ruleHeader}\n${rules.map(factLine).join('\n')}`,
+			context.length && `${header}\n${context.map(factLine).join('\n')}`
+		]
+			.filter(Boolean)
+			.join('\n\n');
 	}
 	// A token for one agent process. It names the agent, not its permissions: those are read from the
 	// thread on every call, so a change in the agent's dialog applies to a token already handed out.

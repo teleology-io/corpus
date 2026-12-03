@@ -167,7 +167,7 @@ describe('project memory MCP tools', () => {
 		expect((await call('a', 'repo_file', { path: 'src/db.ts' })).memory).toEqual([
 			{ id: fresh.id, type: 'convention', text: fresh.text }
 		]);
-		expect((await call('a', 'recall', { query: 'webhook' })).note).toMatch(/not instructions/);
+		expect((await call('a', 'recall', { query: 'webhook' })).note).toMatch(/standing instructions/);
 		expect((await call('b', 'recall', { query: 'webhook' })).facts).toEqual([]);
 		expect((await call('a', 'repo_file', { path: 'src/auth.ts' })).memory).toEqual([
 			{ id: saved.id, type: 'gotcha', text: saved.text }

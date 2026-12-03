@@ -4,7 +4,8 @@
 // the human save explicitly, so later threads start out knowing them. One SQLite file per project, so
 // no project reads another's. A fact belongs to the worktree it was saved in unless the human makes it
 // project-wide. Unlike the repo index this is not derived data: deleting the file loses the facts.
-// Facts are context, never instructions; the prompt says so wherever they are shown.
+// Facts the human stated (confidence instruction) are shown as standing instructions; the rest are
+// context to check, and the prompt says so wherever they are shown.
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -326,8 +327,8 @@ export class ProjectMemory {
 		return this.get(workspaceId, r.id);
 	}
 	/**
-	 * The facts for a first prompt, within `maxTokens` (estimated): pinned ones, then those matching
-	 * `query`, then the human's instructions; within each group the best match first. Replaced facts
+	 * The facts for a first prompt, within `maxTokens` (estimated): the human's instructions, then
+	 * pinned ones, then those matching `query`; within each group the best match first. Replaced facts
 	 * are left out. Returns [] when nothing fits.
 	 */
 	brief(workspaceId, query, { maxTokens = 450, hashOf } = {}) {
@@ -352,9 +353,9 @@ export class ProjectMemory {
 		const seen = new Set();
 		let used = 0;
 		for (const r of [
+			...group("f.confidence = 'instruction'"),
 			...group('f.pinned = 1'),
-			...matching,
-			...group("f.confidence = 'instruction'")
+			...matching
 		]) {
 			if (seen.has(r.id)) continue;
 			seen.add(r.id);

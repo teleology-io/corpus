@@ -711,6 +711,14 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			case 'project-delete':
 				result = await engine.deleteProject(body.projectId);
 				break;
+			case 'rules':
+				// The human's rules for every thread in every project, Conductor's and Tasks' included.
+				store.state.rules = String(body.rules ?? '')
+					.trim()
+					.slice(0, 8000);
+				engine.changed();
+				result = {};
+				break;
 			case 'memory':
 				result = engine.memoryAction(body.workspaceId, body.action, body.factId, body.value);
 				break;

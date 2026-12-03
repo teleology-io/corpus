@@ -3610,7 +3610,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		computers: () => showComputers(),
 		settings: () => {
 			const d = $('#dialog');
-			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><h3>Local connections</h3><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p>${Object.entries(
+			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Global rules</h3><p>Every agent in every project gets these when a thread starts, Conductor's and Tasks' included. One rule per line. They're kept separate from project memory.</p><textarea id="setting-rules" rows="5" aria-label="Global rules" placeholder="e.g. Always update a PR's title and description when its content changes">${esc(state.rules || '')}</textarea><div class="actions"><button type="button" class="primary" id="setting-rules-save">Save rules</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><h3>Local connections</h3><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p>${Object.entries(
 				state.tools
 			)
 				.map(
@@ -3622,6 +3622,16 @@ export function mountWrx(root, { onSidebar } = {}) {
 				)}<p>Sign in using <code>claude auth login</code> or <code>codex login</code> in your terminal. Installed status does not confirm authentication.</p>`;
 			d.showModal();
 			d.querySelector('[data-close]').onclick = () => d.close();
+			d.querySelector('#setting-rules-save').onclick = async () => {
+				const rules = d.querySelector('#setting-rules').value;
+				try {
+					await api('rules', { rules });
+					state.rules = rules.trim();
+					toast('Global rules saved. New threads, and agents starting a fresh session, get them.');
+				} catch (e) {
+					toast(e.message, 'error');
+				}
+			};
 			d.querySelector('#setting-export-thread').onchange = (event) => {
 				if (event.target.checked) localStorage.setItem('wrx.exportThread', '1');
 				else localStorage.removeItem('wrx.exportThread');

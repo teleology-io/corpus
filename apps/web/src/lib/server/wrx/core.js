@@ -1993,6 +1993,10 @@ export class Engine {
 			first && this.mcpUrl && chat.corpusTools !== false
 				? `${REPO_INDEX_HINT}${chat.memory === false ? '' : `\n${MEMORY_HINT}`}`
 				: '',
+			// Set in Settings and kept out of project memory, so they reach every project's threads.
+			first && this.store.state.rules
+				? `The human's global rules, for every project: follow them unless the human says otherwise in this thread.\n${this.store.state.rules}`
+				: '',
 			first && chat.memory !== false
 				? this.memoryContext(w, memoryQuery, this.mcpUrl && chat.corpusTools !== false, member)
 				: '',

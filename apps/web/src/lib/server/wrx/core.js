@@ -925,7 +925,7 @@ export class Engine {
 				project.path,
 				'worktree',
 				'add',
-				...(existing ? [directory, branch] : ['-b', branch, directory, base])
+				...(existing ? [directory, branch] : ['--no-track', '-b', branch, directory, base])
 			],
 			{ timeout: GIT_WORKTREE_TIMEOUT, env: agentEnv() }
 		);

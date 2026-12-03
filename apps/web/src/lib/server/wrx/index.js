@@ -983,13 +983,35 @@ async function conductorWorkspace(engine, store, repoPath, { branch, title }) {
 			repo: { workspaceId: w.id, path: root, name: project.name, branch: null, base: null }
 		};
 	}
-	const base =
-		(await command('git', ['-C', root, 'branch', '--show-current']).catch(() => '')) || null;
+	// Always start from the latest default branch (main, master, …) on origin. Only the remote-tracking
+	// ref is updated, so the human's own checkout and its branch are never touched. A repository with
+	// no origin starts from its current branch.
+	const git = (args) =>
+		command('git', ['-C', root, ...args], {
+			timeout: 120000,
+			env: { ...agentEnv(), GIT_TERMINAL_PROMPT: '0' }
+		});
+	let base = null;
+	let start = 'HEAD';
+	if (await git(['remote', 'get-url', 'origin']).catch(() => '')) {
+		try {
+			const head = await git(['ls-remote', '--symref', 'origin', 'HEAD']);
+			base = head.match(/^ref: refs\/heads\/(\S+)\s+HEAD/m)?.[1] ?? null;
+			if (!base) throw new Error('origin has no default branch');
+			await git(['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+		} catch (e) {
+			throw new Error(
+				`Couldn't get the latest ${base ?? 'default branch'} of ${project.name} from origin: ${e instanceof Error ? e.message : e}`,
+				{ cause: e }
+			);
+		}
+		start = `origin/${base}`;
+	} else base = (await git(['branch', '--show-current']).catch(() => '')) || null;
 	const w = await engine.workspace({
 		projectId: project.id,
 		name: title.slice(0, 60),
 		branch,
-		base: base ?? 'HEAD'
+		base: base && start === 'HEAD' ? base : start
 	});
 	return {
 		workspace: w,
@@ -1080,20 +1102,29 @@ export async function conductorPush(userId, workspaceId, message, base) {
 		if (!r.pushed) throw new Error(r.reason || 'Push failed');
 		return result;
 	}
-	const ahead = Number(
-		await git(['rev-list', '--count', `${base || 'HEAD@{upstream}'}..HEAD`]).catch(() => '1')
-	);
+	const from = await baseRef(git, base);
+	const ahead = Number(await git(['rev-list', '--count', `${from}..HEAD`]).catch(() => '1'));
 	if (!ahead) return { ...result, changed: false };
 	// The agent may have committed itself; make sure the branch is on the remote.
 	await git(['push', '-u', 'origin', 'HEAD'], 180000);
 	return result;
 }
 
+// What a ticket branch is compared with: origin's copy of its base when there is one, since the local
+// branch of that name may be behind and would count other people's commits as the ticket's.
+async function baseRef(git, base) {
+	if (!base) return 'HEAD@{upstream}';
+	const remote = `refs/remotes/origin/${base}`;
+	return (await git(['rev-parse', '--verify', '--quiet', remote]).catch(() => ''))
+		? `origin/${base}`
+		: base;
+}
+
 /** The branch's changes against its base, for writing the PR description. Read-only. */
 export async function conductorDiff(userId, workspaceId, base) {
 	const w = host(userId).store.get('workspaces', workspaceId);
-	const range = `${base || 'HEAD@{upstream}'}...HEAD`;
 	const git = (args) => command('git', args, { cwd: w.path, timeout: 30000 }).catch(() => '');
+	const range = `${await baseRef(git, base)}...HEAD`;
 	const [stat, log, diff] = await Promise.all([
 		git(['diff', '--stat', range]),
 		git(['log', '--format=%s', range]),

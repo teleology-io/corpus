@@ -1542,6 +1542,16 @@ export function mountWrx(root, { onSidebar } = {}) {
 		tab = 'files';
 		files.query = '';
 		files.results = null;
+		// Agents run in the workspace folder, so a relative link like `feather-wt/src/a.ts` can name
+		// another checkout inside it. Read from the workspace, it would be doubled once Files follows
+		// the thread into that checkout, so make it absolute when it lands in one.
+		const ws = files.roots?.[0]?.path;
+		if (
+			ws &&
+			!file.startsWith('/') &&
+			files.roots.some((r) => r !== files.roots[0] && `${ws}/${file}`.startsWith(`${r.path}/`))
+		)
+			file = `${ws}/${file}`;
 		// An absolute path into one of the workspace's checkouts opens in that checkout.
 		if (file.startsWith('/')) {
 			const hit = (files.roots || [])

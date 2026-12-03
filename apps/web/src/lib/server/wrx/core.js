@@ -1666,19 +1666,44 @@ export class Engine {
 	chatRunning(chatId) {
 		return this.runs(chatId).length > 0;
 	}
-	writing(workspaceId) {
-		return [...this.running.values()].some((r) => r.workspaceId === workspaceId && r.writer);
-	}
 	// Why a queued member can't start yet, or null. Every gate is per workspace, except a shared
 	// environment, which holds agents in every workspace attached to it.
 	blockedBy(chat, member, w) {
 		if (this.running.has(`${chat.id}:${member.id}`)) return 'its previous turn to finish';
-		if (Engine.writes(member) && this.writing(w.id)) {
-			const holder = [...this.running.values()].find((r) => r.workspaceId === w.id && r.writer);
-			const hc = holder && this.store.state.chats.find((c) => c.id === holder.chatId);
+		// The edit lock is per checkout: the Git checkout a thread last edited a file in, or null before
+		// its first edit. Threads in different checkouts edit at once. A thread with no edits yet may
+		// still edit anywhere, so it waits on writers in shared checkouts, but not on ones in a linked
+		// worktree (.git is a file there), which is that thread's own.
+		const checkout = (c) => {
+			for (let i = (c?.messages.length ?? 0) - 1; i >= 0; i--) {
+				const blocks = c.messages[i].blocks || [];
+				for (let j = blocks.length - 1; j >= 0; j--) {
+					const b = blocks[j];
+					const edited =
+						b.kind === 'tool' &&
+						(b.path || (EDIT_TOOL.test(b.name) && String(b.summary || '').split('\n')[0]));
+					if (!edited || !path.isAbsolute(edited)) continue;
+					for (let d = path.dirname(edited); d !== path.dirname(d); d = path.dirname(d))
+						if (fs.existsSync(path.join(d, '.git'))) return d;
+				}
+			}
+			return null;
+		};
+		const linked = (d) =>
+			!!d && !!fs.statSync(path.join(d, '.git'), { throwIfNoEntry: false })?.isFile();
+		const mine = Engine.writes(member) ? checkout(chat) : undefined;
+		const holder =
+			mine !== undefined &&
+			[...this.running.values()].find((r) => {
+				if (r.workspaceId !== w.id || !r.writer) return false;
+				const theirs = checkout(this.store.state.chats.find((c) => c.id === r.chatId));
+				return mine && theirs ? mine === theirs : !linked(mine || theirs);
+			});
+		if (holder) {
+			const hc = this.store.state.chats.find((c) => c.id === holder.chatId);
 			const hm = hc?.members.find((m) => m.id === holder.memberId);
 			const where = hc && hc.id !== chat.id ? ` in “${hc.title}”` : '';
-			return `the edit lock${hm ? ` (@${hm.handle}${where} is editing this workspace)` : ''}`;
+			return `the edit lock${hm ? ` (@${hm.handle}${where} is editing this checkout)` : ''}`;
 		}
 		if (w.provision?.status === 'running') return 'workspace setup to finish';
 		if (w.database?.busy) return 'a database operation to finish';

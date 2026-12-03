@@ -1508,9 +1508,21 @@ export function mountWrx(root, { onSidebar } = {}) {
 				if (!files.dirs.has(dir)) loadDir(dir);
 			}
 		}
+		// Fetch the file's grammar alongside the file itself (the parse of ' ' is just the warm-up).
+		void highlightLines(file, ' ');
 		let ok = false;
 		try {
 			const preview = await api(`file?${fileQuery()}&path=${encodeURIComponent(file)}`);
+			// Colour before the first draw so code doesn't flash plain. Past 300 ms (cold grammar on a
+			// slow link, a big file) show plain text and let previewView colour it when ready.
+			// Markdown opens as a preview, so it only needs colours when shown as source.
+			if (preview.kind === 'text' && (line || !/\.(md|markdown|mdx)$/i.test(file))) {
+				const hl = await Promise.race([
+					highlightLines(preview.name ?? file, preview.text),
+					new Promise((r) => setTimeout(r, 300, undefined))
+				]);
+				if (hl !== undefined) preview.hl = hl;
+			}
 			if (files.workspace === wid && files.selected === file) files.preview = preview;
 			ok = true;
 		} catch (e) {
@@ -1594,14 +1606,14 @@ export function mountWrx(root, { onSidebar } = {}) {
 		files.edit = e;
 		files.comment = null;
 		render();
-		const [cm, { keymap }, { Compartment }, { languages }, language, { oneDarkHighlightStyle }] =
+		const [cm, { keymap }, { Compartment }, { languages }, language, { classHighlighter }] =
 			await Promise.all([
 				import('codemirror'),
 				import('@codemirror/view'),
 				import('@codemirror/state'),
 				import('@codemirror/language-data'),
 				import('@codemirror/language'),
-				import('@codemirror/theme-one-dark')
+				import('@lezer/highlight')
 			]);
 		if (files.edit !== e) return;
 		const { EditorView, basicSetup } = cm;
@@ -1617,7 +1629,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 				keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => (void saveEdit(), true) }]),
 				basicSetup,
 				lang.of([]),
-				dark ? language.syntaxHighlighting(oneDarkHighlightStyle) : [],
+				// tok-* classes, coloured in wrx.css for light and dark, the same as the file viewer.
+				language.syntaxHighlighting(classHighlighter),
 				EditorView.theme(
 					{
 						'&': { height: '100%', fontSize: '12px', backgroundColor: 'transparent' },
@@ -1647,12 +1660,52 @@ export function mountWrx(root, { onSidebar } = {}) {
 		editor = { view, host };
 		mountEditor();
 		view.focus();
-		language.LanguageDescription.matchFilename(languages, p.name)
+		(
+			language.LanguageDescription.matchFilename(languages, p.name) ??
+			(/\.svelte$/i.test(p.name)
+				? language.LanguageDescription.matchLanguageName(languages, 'html')
+				: null)
+		)
 			?.load()
 			.then((support) => {
 				if (editor.view === view) view.dispatch({ effects: lang.reconfigure(support) });
 			})
 			.catch(() => {});
+	}
+	// Syntax colours for the read-only viewer: the editor's grammar (by file name) and tok-* classes,
+	// as one HTML string per line. Tokens that span lines (block comments, template strings) are
+	// closed at each line end and reopened. Null for unknown languages and very large files.
+	async function highlightLines(name, text) {
+		if (!text || text.length > 200_000) return null;
+		try {
+			const [{ languages }, { LanguageDescription }, { classHighlighter, highlightCode }] =
+				await Promise.all([
+					import('@codemirror/language-data'),
+					import('@codemirror/language'),
+					import('@lezer/highlight')
+				]);
+			// Svelte has no grammar of its own here; HTML colours its markup and <script>.
+			const support = await (
+				LanguageDescription.matchFilename(languages, name) ??
+				(/\.svelte$/i.test(name) ? LanguageDescription.matchLanguageName(languages, 'html') : null)
+			)?.load();
+			if (!support) return null;
+			const lines = [''];
+			highlightCode(
+				text,
+				support.language.parser.parse(text),
+				classHighlighter,
+				(chunk, classes) => {
+					lines[lines.length - 1] += classes
+						? `<span class="${classes}">${esc(chunk)}</span>`
+						: esc(chunk);
+				},
+				() => lines.push('')
+			);
+			return lines;
+		} catch {
+			return null;
+		}
 	}
 	function mountEditor() {
 		const slot = $('#editor-slot');
@@ -1778,6 +1831,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (p.error)
 			return `${head}<div class="viewer-body"><pre class="error">${esc(p.error)}</pre></div>`;
 		const src = rawUrl(p.path);
+		if (p.kind === 'text' && p.hl === undefined && (!isMarkdown || files.source)) {
+			p.hl = null; // pending; plain text shows until it's ready
+			highlightLines(p.name ?? p.path, p.text).then((hl) => {
+				p.hl = hl;
+				if (hl && files.preview === p && !files.edit) render();
+			});
+		}
 		const body =
 			p.kind === 'image'
 				? `<div class="media-stage checker"><img src="${src}" alt="${esc(p.name)}"></div>`
@@ -1797,7 +1857,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 												const n = i + 1;
 												const c = files.comment;
 												const cls = `${files.line === n ? 'hl' : ''}${c && n >= c.start && n <= c.end ? ' sel' : ''}`;
-												return `<span${cls ? ` class="${cls.trim()}"` : ''}><i class="ln" data-ln-pick="${n}" title="Comment on line ${n}">${n}</i>${esc(line) || ' '}</span>`;
+												return `<span${cls ? ` class="${cls.trim()}"` : ''}><i class="ln" data-ln-pick="${n}" title="Comment on line ${n}">${n}</i>${p.hl?.[i] || esc(line) || ' '}</span>`;
 											})
 											.join('')}</code></pre>`;
 		return `${head}<div class="viewer-body">${p.truncated ? '<p class="viewer-note">Showing the first 1 MB of this file.</p>' : ''}${body}${commentBar()}</div>`;

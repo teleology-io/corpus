@@ -3783,7 +3783,7 @@ html.dark .wrx .terminal-slot {
 	tab-size: 2;
 	min-width: max-content;
 }
-.wrx .code-view span {
+.wrx .code-view code > span {
 	display: block;
 	padding: 0 16px 0 0;
 	white-space: pre;
@@ -3800,7 +3800,7 @@ html.dark .wrx .terminal-slot {
 	opacity: 0.55;
 	user-select: none;
 }
-.wrx .code-view span:hover {
+.wrx .code-view code > span:hover {
 	background: var(--bg-hover);
 }
 .wrx .code-view .ln:hover {
@@ -3817,6 +3817,85 @@ html.dark .wrx .terminal-slot {
 .wrx .code-view span.hl {
 	background: var(--accent-dim);
 	box-shadow: inset 2px 0 0 var(--accent-text);
+}
+/* Syntax colours (tok-* classes from @lezer/highlight), shared by the file viewer and the editor. */
+.wrx {
+	--tok-keyword: #cf222e;
+	--tok-string: #0a3069;
+	--tok-number: #0550ae;
+	--tok-comment: #6e7781;
+	--tok-type: #953800;
+	--tok-def: #8250df;
+	--tok-prop: #0550ae;
+	--tok-tag: #116329;
+	--tok-meta: #6e7781;
+	--tok-invalid: #cf222e;
+}
+html.dark .wrx {
+	--tok-keyword: #c678dd;
+	--tok-string: #98c379;
+	--tok-number: #d19a66;
+	--tok-comment: #7f848e;
+	--tok-type: #e5c07b;
+	--tok-def: #61afef;
+	--tok-prop: #e06c75;
+	--tok-tag: #e06c75;
+	--tok-meta: #7f848e;
+	--tok-invalid: #f44747;
+}
+.wrx .tok-keyword,
+.wrx .tok-operator.tok-keyword {
+	color: var(--tok-keyword);
+}
+.wrx .tok-string,
+.wrx .tok-string2,
+.wrx .tok-url,
+.wrx .tok-inserted {
+	color: var(--tok-string);
+}
+.wrx .tok-number,
+.wrx .tok-bool,
+.wrx .tok-atom,
+.wrx .tok-literal {
+	color: var(--tok-number);
+}
+.wrx .tok-comment {
+	color: var(--tok-comment);
+	font-style: italic;
+}
+.wrx .tok-typeName,
+.wrx .tok-className,
+.wrx .tok-namespace {
+	color: var(--tok-type);
+}
+.wrx .tok-definition,
+.wrx .tok-macroName,
+.wrx .tok-labelName {
+	color: var(--tok-def);
+}
+.wrx .tok-propertyName {
+	color: var(--tok-prop);
+}
+.wrx .tok-tagName,
+.wrx .tok-heading {
+	color: var(--tok-tag);
+	font-weight: 600;
+}
+.wrx .tok-meta {
+	color: var(--tok-meta);
+}
+.wrx .tok-deleted,
+.wrx .tok-invalid {
+	color: var(--tok-invalid);
+}
+.wrx .tok-emphasis {
+	font-style: italic;
+}
+.wrx .tok-strong {
+	font-weight: 600;
+}
+.wrx .tok-link {
+	text-decoration: underline;
 }
 .wrx .markdown-view {
 	padding: 24px 32px;

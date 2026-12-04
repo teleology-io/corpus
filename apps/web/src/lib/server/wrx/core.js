@@ -2471,8 +2471,12 @@ export class Engine {
 	}
 	ensureSession(chat, member, w, environment) {
 		const key = `${chat.id}:${member.id}`;
+		const dirs = (chat.extraDirs || []).join('\n');
 		const live = this.sessions.get(key);
-		if (live) return live;
+		// A process keeps the directories it started with. When a repository was added since (Conductor's
+		// Add repository), start a new one that resumes the same session. ACP agents don't take them.
+		if (live && (live.acp || live.dirs === dirs)) return live;
+		if (live) this.killSession(key);
 		const uploads = this.uploads(chat.id);
 		fs.mkdirSync(uploads, { recursive: true, mode: 0o700 });
 		const agent =
@@ -2491,7 +2495,18 @@ export class Engine {
 			detached: process.platform !== 'win32',
 			stdio: ['pipe', 'pipe', 'pipe']
 		});
-		const s = { key, chat, member, w, child, pending: '', stderr: '', turn: null, dead: false };
+		const s = {
+			key,
+			chat,
+			member,
+			w,
+			child,
+			dirs,
+			pending: '',
+			stderr: '',
+			turn: null,
+			dead: false
+		};
 		s.mcpToken = mcp.token;
 		s.line = (line) => {
 			const data = this.parseLine(chat, line);

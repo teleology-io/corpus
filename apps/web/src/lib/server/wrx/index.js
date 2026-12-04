@@ -1138,9 +1138,27 @@ export async function conductorStart(
 	});
 	// Ticket agents read text other people wrote, so they don't get the user's calendar, notes or board.
 	chat.corpusTools = false;
+	// Conductor runs unattended, so agents keep handing off instead of pausing after MAX_HOPS turns.
+	chat.autoHandoff = true;
 	if (workspaces.length > 1) chat.extraDirs = workspaces.slice(1).map((w) => w.path);
 	engine.turn(chat.id, prompt);
 	return { chatId: chat.id, repos };
+}
+
+/**
+ * Adds a repository to a running Conductor thread: a worktree on the ticket's branch from the latest
+ * default branch, writable by the thread's agents. Each agent's process picks it up on its next turn.
+ */
+export async function conductorAddRepo(userId, chatId, repoPath, branch) {
+	const { engine, store } = host(userId);
+	const chat = store.get('chats', chatId);
+	const { workspace, repo } = await conductorWorkspace(engine, store, repoPath, {
+		branch,
+		title: chat.title
+	});
+	chat.extraDirs = [...new Set([...(chat.extraDirs || []), workspace.path])];
+	engine.changed();
+	return { repo, dir: workspace.path };
 }
 
 /** Where a Conductor thread stands, or null when it no longer exists. Never changes state. */

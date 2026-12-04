@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import { body, requireCtx } from '#lib/server/ctx.js';
 import {
+	addRepo,
 	board,
 	clearDone,
 	COLUMNS,
@@ -38,6 +39,11 @@ const input = z.discriminatedUnion('action', [
 		kickoff: z.string().max(20000).optional()
 	}),
 	z.object({
+		action: z.literal('add_repo'),
+		cardId: z.string().uuid(),
+		repoPath: z.string().max(4096)
+	}),
+	z.object({
 		action: z.literal('settings'),
 		repoPath: z.string().trim().max(4000).optional(),
 		readyWhen: z.enum(['draft_pr', 'ci_green']).optional(),
@@ -65,6 +71,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			break;
 		case 'start':
 			await startTicket(ctx.userId, i.cardId, i.repoPaths, i.kickoff);
+			break;
+		case 'add_repo':
+			await addRepo(ctx.userId, i.cardId, i.repoPath);
 			break;
 		case 'settings':
 			if (i.repoPath !== undefined) await setSetting(ctx.userId, 'conductor.repoPath', i.repoPath);

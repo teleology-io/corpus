@@ -15,6 +15,7 @@ import { itemPreview } from './integrations';
 import { getReviewerSettings, listExternalReviews } from './pr-review/service';
 import { getSettings } from './settings';
 import {
+	conductorAddRepo,
 	conductorChat,
 	conductorDiff,
 	conductorPush,
@@ -176,6 +177,8 @@ export function ticketTeam(userId: string, preReview: boolean) {
 		provider: 'claude',
 		mode: 'implement',
 		fullAccess: true,
+		// The Claude CLI's alias for the strongest model your account can use.
+		model: 'best',
 		name: 'Builder',
 		role: 'Implements the ticket end to end and owns the thread: only the Builder ends it.'
 	};
@@ -447,6 +450,9 @@ export async function board(userId: string) {
 				workspaceId: meta.workspaceId ?? null,
 				repos: reposOf(meta)
 					.map((r) => r.name)
+					.filter(Boolean),
+				repoPaths: reposOf(meta)
+					.map((r) => r.path)
 					.filter(Boolean),
 				prs: reposOf(meta).flatMap((r) =>
 					r.pr?.url ? [{ repo: r.pr.repo, number: r.pr.number, url: r.pr.url }] : []
@@ -962,6 +968,51 @@ export async function startTicket(
 		'you'
 	);
 	watch(userId);
+}
+
+/**
+ * Adds a repository to a ticket whose agents are already working: a worktree on the ticket's branch,
+ * on the card so Conductor pushes it and opens its PR, and a message telling the agents where it is.
+ */
+export async function addRepo(userId: string, cardId: string, repoPath: string) {
+	const [c] = await db
+		.select()
+		.from(card)
+		.where(and(eq(card.id, cardId), eq(card.userId, userId)))
+		.limit(1);
+	if (!c) error(404, 'Card not found');
+	if (c.kind !== 'ticket' || !c.chatId || !conductorChat(userId, c.chatId))
+		error(400, 'Start agents on this ticket first');
+	// A push rewrites the card's repositories when it ends.
+	if (busy.has(cardId)) error(409, 'Conductor is opening this ticket’s PR. Try again in a moment.');
+	const repos = reposOf(c.meta as TicketMeta);
+	const r = (await availableRepos(await conductorSettings(userId))).find(
+		(x) => x.path === repoPath
+	);
+	if (!r) error(400, 'Unknown repository');
+	if (repos.some((x) => x.path === r.path)) error(400, `${r.name} is already on this ticket`);
+	let added: { repo: RepoMeta; dir: string };
+	try {
+		added = await conductorAddRepo(
+			userId,
+			c.chatId,
+			r.path,
+			repos.find((x) => x.branch)?.branch ?? `conductor/ticket-${cardId.slice(0, 6)}`
+		);
+	} catch (e) {
+		error(400, e instanceof Error ? e.message : 'Couldn’t add the repository');
+	}
+	await patchMeta(cardId, { repos: [...repos, added.repo] });
+	conductorSend(
+		userId,
+		c.chatId,
+		[
+			`I added a repository to this ticket: ${r.name}${r.note ? ` (${r.note})` : ''}.`,
+			`Its worktree is ${added.dir}${added.repo.branch ? ` on branch \`${added.repo.branch}\`` : ''}. Edit it there by absolute path, not in any other checkout.`,
+			'Conductor pushes it and opens its PR with the rest. Carry on with the ticket, including any changes it needs in this repository.'
+		].join('\n')
+	);
+	await log(userId, cardId, 'repo_added', `Added ${r.name}`, 'you');
 }
 
 /** Sends the note to the ticket's agents (when it has some) and moves it back to Agents working. */

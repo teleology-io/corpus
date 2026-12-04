@@ -12,6 +12,7 @@
 		GitPullRequest,
 		MessageSquare,
 		Play,
+		Plus,
 		RotateCcw,
 		Settings2,
 		Sparkles,
@@ -164,6 +165,24 @@
 			note = '';
 			selectedId = null;
 		}
+	}
+
+	// Repositories a working ticket can still take on, for Add repository in the side panel.
+	const addable = $derived(
+		selected?.kind === 'ticket' &&
+			selected.column === 'working' &&
+			selected.chatId &&
+			!selected.chatGone
+			? data.repos.filter((r) => !selected.repoPaths.includes(r.path))
+			: []
+	);
+
+	async function addRepo(card: ConductorCard, r: { path: string; name: string }) {
+		if (await post({ action: 'add_repo', cardId: card.id, repoPath: r.path }))
+			toast(`Added ${r.name}`, {
+				tone: 'success',
+				body: 'The agents were told where its worktree is'
+			});
 	}
 
 	async function ship(card: ConductorCard) {
@@ -545,6 +564,33 @@
 								</p>
 							{/if}
 						</fieldset>
+					{:else if addable.length}
+						<section class="card p-4">
+							<h3 class="font-semibold">Repositories</h3>
+							{#if selected.repos.length}<p class="mt-1 text-xs text-muted">
+									Working in {selected.repos.join(', ')}
+								</p>{/if}
+							<p class="mt-3 text-xs text-muted">
+								Add one: it gets a worktree on this ticket's branch from the latest default branch,
+								and a PR if it changes.
+							</p>
+							<div class="mt-2 space-y-2">
+								{#each addable as r (r.path)}
+									<div class="flex items-start gap-2 text-sm">
+										<span class="min-w-0 flex-1">
+											<span class="font-medium">{r.name}</span>
+											{#if r.note}<span class="text-muted"> · {r.note}</span>{/if}
+											<span class="block truncate font-mono text-xs text-muted">{r.path}</span>
+										</span>
+										<button
+											class="btn-outline h-7 shrink-0 text-xs"
+											disabled={busy}
+											onclick={() => addRepo(selected, r)}><Plus class="size-3.5" /> Add</button
+										>
+									</div>
+								{/each}
+							</div>
+						</section>
 					{:else if selected.repos.length}
 						<p class="text-xs text-muted">Working in {selected.repos.join(', ')}</p>
 					{/if}

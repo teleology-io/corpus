@@ -4732,3 +4732,11 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 .wrx .changes-diff .file-comment {
 	position: static;
 }
+
+/* Settings holds long rule and agent lists: a wider dialog, with room between each box and its Save. */
+.wrx dialog:has(#setting-rules) {
+	width: min(760px, 95vw);
+}
+.wrx dialog:has(#setting-rules) textarea + .actions {
+	margin-top: 14px;
+}

@@ -453,11 +453,22 @@ export function summaryArgs(provider) {
 		? ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--json', '-']
 		: ['--print', '--model', 'haiku', '--permission-mode', 'plan', '--output-format', 'text'];
 }
+// The "Needs you" list drops a thread once the human has seen its last turn end. The client sends the
+// turn end it showed ({ id, at: updatedAt }), never "now", so a turn that ends after the view was
+// fetched but before this lands stays listed. seenAt only moves forward.
+export function markSeen(chats, seen = []) {
+	for (const { id, at } of seen) {
+		const c = chats.find((x) => x.id === id);
+		if (c && typeof at === 'string' && at > (c.seenAt || '')) c.seenAt = at;
+	}
+}
 // Thread view for the client: the open chat's latest `limit` messages, and only a one-line preview of
 // every other chat. Shipping every message of every thread on each streaming refresh was the cost.
 export function clientChats(chats, open, limit = 60, focus = null) {
 	return chats.map((c) => {
-		const { messages, events, summary, summaryUpTo, ...rest } = c;
+		const { messages, events, summary, summaryUpTo, ...fields } = c;
+		// Handoffs paused for the human's reply, which the "Needs you" list shows for every thread.
+		const rest = { ...fields, awaitingReply: !!messages.at(-1)?.paused };
 		if (c.id === open) {
 			const index = focus ? messages.findIndex((m) => m.id === focus) : -1;
 			const count = Math.max(1, limit);
@@ -704,6 +715,8 @@ export class Store {
 		this.state = legacy ??
 			this.disk.load() ?? { projects: [], workspaces: [], environments: [], chats: [], tasks: [] };
 		for (const c of this.state.chats) migrateChat(c);
+		// Threads that ended before the "Needs you" list existed count as seen.
+		this.state.inboxSince ??= now();
 		// Tasks from before steps: In progress becomes Build.
 		for (const t of this.state.tasks) {
 			t.step ??= t.status === 'doing' ? 'build' : t.status === 'done' ? 'done' : 'todo';

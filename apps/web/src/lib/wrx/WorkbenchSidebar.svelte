@@ -1,7 +1,13 @@
 <script lang="ts" module>
 	export type WbSidebarData = {
 		projects: { id: string; name: string }[];
-		workspaces: { id: string; name: string; projectId: string; live: boolean }[];
+		workspaces: {
+			id: string;
+			name: string;
+			projectId: string;
+			live: boolean;
+			waiting: boolean;
+		}[];
 		environments: number;
 		workspaceId: string | null;
 	};
@@ -108,8 +114,19 @@
 	</Tooltip.Root>
 {/snippet}
 
-{#snippet liveDot(cls = '')}
-	<span class="size-1.5 shrink-0 rounded-full bg-emerald-500 {cls}" aria-hidden="true"></span>
+{#snippet liveDot(cls = '', waiting = false)}
+	<span
+		class="size-1.5 shrink-0 rounded-full {waiting ? 'bg-amber-500' : 'bg-emerald-500'} {cls}"
+		aria-hidden="true"
+	></span>
+{/snippet}
+
+<!-- A thread waiting on you outranks one still working. -->
+{#snippet workspaceDot(list: WbSidebarData['workspaces'], cls = '')}
+	{#if list.some((w) => w.waiting)}{@render liveDot(
+			cls,
+			true
+		)}{:else if list.some((w) => w.live)}{@render liveDot(cls)}{/if}
 {/snippet}
 
 <Tooltip.Provider delayDuration={150}>
@@ -169,7 +186,7 @@
 										: 'border-line text-gray-600 hover:bg-canvas hover:text-ink'}"
 								>
 									{monogram(p.name)}
-									{#if list.some((w) => w.live)}{@render liveDot('absolute top-1 right-1')}{/if}
+									{@render workspaceDot(list, 'absolute top-1 right-1')}
 								</DropdownMenu.Trigger>
 								<DropdownMenu.Portal>
 									<DropdownMenu.Content
@@ -192,7 +209,7 @@
 											<DropdownMenu.Item class="menu-item" onSelect={() => onchoose(w.id)}>
 												<GitBranch class="size-3.5 text-gray-400" />
 												<span class="flex-1 truncate">{w.name}</span>
-												{#if w.live}{@render liveDot()}{/if}
+												{@render workspaceDot([w])}
 												{#if w.id === data.workspaceId}<Check
 														class="size-3.5 text-primary-500"
 													/>{/if}
@@ -245,7 +262,7 @@
 											class="size-4 shrink-0 {on ? 'text-primary-500' : 'text-gray-400'}"
 										/>
 										<span class="truncate">{w.name}</span>
-										{#if w.live}{@render liveDot('ml-auto')}{/if}
+										{@render workspaceDot([w], 'ml-auto')}
 									</button>
 								</li>
 							{/each}

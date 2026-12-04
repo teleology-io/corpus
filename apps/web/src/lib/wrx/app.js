@@ -2,9 +2,10 @@
 // @ts-nocheck — ported from WRX public/app.js (plain JS, string-rendered UI).
 // Mounted by routes/(app)/workbench into a `.wrx` element; styles in ./wrx.css.
 import { Dictation } from '#lib/components/notes/dictation.js';
-import { toast as notify } from '#lib/stores/toast.svelte.js';
+import { dismiss, toast as notify, toasts } from '#lib/stores/toast.svelte.js';
 import { openSearch } from '#lib/stores/search.svelte.js';
 import { commitModelReady, generateCommitMessage } from './commit-message.js';
+import { acknowledge, inboxWatcher, needsYou as waitingReason } from './inbox.js';
 
 // Drafts and pending images survive navigating away from the workbench during this session.
 const drafts = new Map();
@@ -90,6 +91,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 	const project = () => state?.projects.find((p) => p.id === current()?.projectId);
 	const env = () => state?.environments.find((e) => e.id === current()?.environmentId);
 	const badge = (text, color = '') => `<span class="badge ${color}"><i></i>${esc(text)}</span>`;
+	const needsYou = (c) => waitingReason(c, state.inboxSince);
+	// Threads that newly need the human since the last state, for desktop notifications.
+	const newlyWaiting = inboxWatcher();
+	// Toast key -> the turn end and reason it shows, so a refresh doesn't re-add one the human dismissed
+	// before the server's ack arrives.
+	const inboxToasts = new Map();
+	let seenPosted = null;
 	const btn = (label, action, symbol = 'plus', cls = '') =>
 		`<button class="${cls}" data-action="${action}">${icon(symbol)}${label}</button>`;
 	async function api(route, body) {
@@ -124,6 +132,35 @@ export function mountWrx(root, { onSidebar } = {}) {
 			`state?chat=${encodeURIComponent(chatId || '')}&limit=${historyLimits.get(chatId) || HISTORY_PAGE}&message=${encodeURIComponent(focusMessage || '')}`
 		);
 		if (!current()) workspaceId = state.workspaces[0]?.id;
+		// Desktop notifications for threads that newly need the human, unless they're looking at it.
+		// The first load only records what's already waiting.
+		for (const { chat: c, why } of newlyWaiting(state.chats, state.inboxSince)) {
+			const watching = !document.hidden && tab === 'agents' && chatId === c.id;
+			if (
+				watching ||
+				localStorage.getItem('wrx.notify') !== '1' ||
+				typeof Notification === 'undefined' ||
+				Notification.permission !== 'granted'
+			)
+				continue;
+			const n = new Notification(`${c.title || 'Thread'}: ${why.toLowerCase()}`, {
+				body: (c.messages.findLast((m) => m.role !== 'system')?.text || '').slice(0, 160),
+				tag: c.id
+			});
+			n.onclick = () => {
+				window.focus();
+				n.close();
+				// Workbench may have been left since; then load the thread's link instead.
+				if (destroyed)
+					return void (location.href = `/workbench?workspace=${encodeURIComponent(c.workspaceId)}&chat=${encodeURIComponent(c.id)}`);
+				rememberChat(c.workspaceId, c.id);
+				if (c.workspaceId !== workspaceId) chooseWorkspace(c.workspaceId);
+				else stopDictation();
+				chatId = c.id;
+				tab = 'agents';
+				render();
+			};
+		}
 		if (selecting()) {
 			deferred = true;
 			return;
@@ -176,7 +213,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 				id: x.id,
 				name: x.name,
 				projectId: x.projectId,
-				live: live.has(x.id)
+				live: live.has(x.id),
+				waiting: state.chats.some((c) => c.workspaceId === x.id && needsYou(c))
 			})),
 			environments: state.environments.length,
 			workspaceId: current()?.id ?? null
@@ -273,6 +311,54 @@ export function mountWrx(root, { onSidebar } = {}) {
 			}<footer><span><i class="live-dot"></i> Corpus / developer workbench</span><span>${esc(state.machine?.name || 'LOCAL FIRST')} <span class="footer-divider">/</span> v0.1.0</span></footer></section>`
 		);
 		onSidebar?.($('#wrx-sidebar'), sidebarData());
+		// The open thread counts as seen while it's on screen.
+		const open = tab === 'agents' && chats.find((c) => c.id === chatId);
+		if (
+			open &&
+			!document.hidden &&
+			needsYou(open) &&
+			seenPosted !== `${open.id}:${open.updatedAt}`
+		) {
+			seenPosted = `${open.id}:${open.updatedAt}`;
+			// Acknowledge the turn end on screen, not "now", so a turn that ends meanwhile stays listed.
+			void api('seen', { seen: [{ id: open.id, at: open.updatedAt }] }).catch(
+				() => (seenPosted = null)
+			);
+		}
+		// "Needs you": a sticky toast in the global stack per waiting thread, except the one on screen.
+		// Clicking opens the thread; dismissing it (or Clear all) marks that turn end seen. They stay up
+		// while the human is elsewhere in Corpus, but new ones only arrive while Workbench is open.
+		const waiting = new Map();
+		for (const c of state.chats) {
+			const why = c !== open && needsYou(c);
+			if (why) waiting.set(`wrx-inbox:${c.id}`, [c, why]);
+		}
+		for (const t of [...toasts])
+			if (t.key?.startsWith('wrx-inbox:') && !waiting.has(t.key)) {
+				dismiss(t.id);
+				inboxToasts.delete(t.key);
+			}
+		for (const [key, [c, why]] of waiting) {
+			if (inboxToasts.get(key) === `${c.updatedAt}:${why}`) continue;
+			inboxToasts.set(key, `${c.updatedAt}:${why}`);
+			const w = state.workspaces.find((x) => x.id === c.workspaceId);
+			const p = state.projects.find((x) => x.id === w?.projectId);
+			notify(`${c.title || 'Thread'}: ${why.toLowerCase()}`, {
+				key,
+				sticky: true,
+				tone: why === 'Failed' ? 'error' : why === 'Finished' ? 'success' : 'info',
+				body: [p?.name, w && w.path !== p?.path ? w.name : null].filter(Boolean).join(' / '),
+				// A link rather than a handler, so it still works after leaving Workbench.
+				href: `/workbench?workspace=${encodeURIComponent(c.workspaceId)}&chat=${encodeURIComponent(c.id)}`,
+				// Not acknowledged: say so, and the next render brings the toast back.
+				ondismiss: async () => {
+					const error = await acknowledge(c, key, inboxToasts, (body) => api('seen', body));
+					if (!error) return;
+					toast(`Couldn't dismiss "${c.title || 'Thread'}": ${error.message}`, 'error');
+					if (!destroyed) render();
+				}
+			});
+		}
 		const box = $('#message');
 		if (box && box.value !== (drafts.get(chatId) || '')) box.value = drafts.get(chatId) || '';
 		// Follow new output only when already at the bottom; otherwise leave the reader where they are.
@@ -3610,7 +3696,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		computers: () => showComputers(),
 		settings: () => {
 			const d = $('#dialog');
-			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Global rules</h3><p>Every agent in every project gets these when a thread starts, Conductor's and Tasks' included. One rule per line. They're kept separate from project memory.</p><textarea id="setting-rules" rows="5" aria-label="Global rules" placeholder="e.g. Always update a PR's title and description when its content changes">${esc(state.rules || '')}</textarea><div class="actions"><button type="button" class="primary" id="setting-rules-save">Save rules</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><h3>Local connections</h3><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p>${Object.entries(
+			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Global rules</h3><p>Every agent in every project gets these when a thread starts, Conductor's and Tasks' included. One rule per line. They're kept separate from project memory.</p><textarea id="setting-rules" rows="5" aria-label="Global rules" placeholder="e.g. Always update a PR's title and description when its content changes">${esc(state.rules || '')}</textarea><div class="actions"><button type="button" class="primary" id="setting-rules-save">Save rules</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><label class="check"><input type="checkbox" id="setting-notify"${localStorage.getItem('wrx.notify') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted' ? ' checked' : ''}> Desktop notification when a thread finishes, fails or waits for you</label><h3>Local connections</h3><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p>${Object.entries(
 				state.tools
 			)
 				.map(
@@ -3631,6 +3717,21 @@ export function mountWrx(root, { onSidebar } = {}) {
 				} catch (e) {
 					toast(e.message, 'error');
 				}
+			};
+			// Asks the browser for permission on this click.
+			d.querySelector('#setting-notify').onchange = async (event) => {
+				localStorage.removeItem('wrx.notify');
+				if (!event.target.checked) return;
+				event.target.checked = false;
+				if (typeof Notification === 'undefined')
+					return toast('This browser has no desktop notifications.', 'error');
+				if ((await Notification.requestPermission()) !== 'granted')
+					return toast(
+						'Notifications are blocked for this site. Allow them in the browser to turn this on.',
+						'error'
+					);
+				event.target.checked = true;
+				localStorage.setItem('wrx.notify', '1');
 			};
 			d.querySelector('#setting-export-thread').onchange = (event) => {
 				if (event.target.checked) localStorage.setItem('wrx.exportThread', '1');

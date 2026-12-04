@@ -11,6 +11,12 @@ export interface Toast {
 	body?: string | null;
 	href?: string | null;
 	tone: 'info' | 'success' | 'error';
+	/** At most one toast per key: a new one replaces the old. */
+	key?: string;
+	/** Stays until dismissed, whatever the timing preferences say. */
+	sticky?: boolean;
+	/** Runs when the human dismisses it (×, Clear all), not when code removes it. */
+	ondismiss?: () => void;
 }
 
 const PREFS_KEY = 'corpus-toast-prefs';
@@ -41,7 +47,7 @@ export function saveToastPrefs(prefs: ToastPrefs) {
 function schedule(t: Toast, prefs: ToastPrefs) {
 	clearTimeout(timers.get(t.id));
 	timers.delete(t.id);
-	const ms = toastDuration(prefs, t.tone);
+	const ms = t.sticky ? null : toastDuration(prefs, t.tone);
 	if (ms !== null)
 		timers.set(
 			t.id,
@@ -55,21 +61,32 @@ export function toast(title: string, opts: Partial<Omit<Toast, 'id' | 'title'>> 
 		title,
 		tone: opts.tone ?? 'info',
 		body: opts.body,
-		href: opts.href
+		href: opts.href,
+		key: opts.key,
+		sticky: opts.sticky,
+		ondismiss: opts.ondismiss
 	};
-	toasts.push(t);
+	const old = opts.key ? toasts.findIndex((x) => x.key === opts.key) : -1;
+	if (old >= 0) {
+		clearTimeout(timers.get(toasts[old].id));
+		timers.delete(toasts[old].id);
+		toasts.splice(old, 1, t);
+	} else toasts.push(t);
 	schedule(t, readToastPrefs());
 }
 
-export function dismiss(id: number) {
+/** Removes a toast. `byHuman` runs its ondismiss. */
+export function dismiss(id: number, byHuman = false) {
 	clearTimeout(timers.get(id));
 	timers.delete(id);
 	const i = toasts.findIndex((t) => t.id === id);
-	if (i >= 0) toasts.splice(i, 1);
+	if (i < 0) return;
+	const [t] = toasts.splice(i, 1);
+	if (byHuman) t.ondismiss?.();
 }
 
 export function dismissAll() {
-	for (const t of [...toasts]) dismiss(t.id);
+	for (const t of [...toasts]) dismiss(t.id, true);
 }
 
 /** Run an async action, toast on failure. Returns undefined on error. */

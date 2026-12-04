@@ -17,6 +17,7 @@ import {
 	now,
 	requireText,
 	clientChats,
+	markSeen,
 	repositoryRoot
 } from './core.js';
 import { optionalEnv } from '@corpus/db';
@@ -721,6 +722,11 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				break;
 			case 'memory':
 				result = engine.memoryAction(body.workspaceId, body.action, body.factId, body.value);
+				break;
+			case 'seen':
+				markSeen(store.state.chats, body.seen);
+				engine.changed();
+				result = {};
 				break;
 			case 'chat-delete':
 				result = engine.deleteChat(body.chatId);

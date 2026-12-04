@@ -51,7 +51,7 @@
 			</div>
 			<button
 				class="text-gray-400 hover:text-ink"
-				onclick={() => dismiss(t.id)}
+				onclick={() => dismiss(t.id, true)}
 				aria-label="Dismiss"
 			>
 				<X class="size-3.5" />

@@ -24,6 +24,7 @@ import {
 	worktreesDirectory,
 	writeEnvFile
 } from './provision.js';
+import { AcpClient } from './acp.js';
 import { discoverCommands } from './discover.js';
 import { RepoMemory } from './memory.js';
 import { LEGACY_STATE, StateDb } from './state-db.js';
@@ -1479,9 +1480,14 @@ export class Engine {
 	// Each member keeps its own provider session. Messages addressed with @handle
 	// queue that member's turn; members reply in turn and can hand off to each other.
 	member(chat, input) {
-		if (!['codex', 'claude'].includes(input.provider)) throw new Error('Choose Claude or Codex');
+		// ACP agents come from Settings and are picked as `acp:<id>`.
+		const acp = String(input.provider || '').startsWith('acp:')
+			? this.store.state.acpAgents?.find((a) => `acp:${a.id}` === input.provider)
+			: null;
+		if (!acp && !['codex', 'claude'].includes(input.provider))
+			throw new Error('Choose Claude, Codex or an ACP agent from Settings');
 		const requested = requireText(
-			input.name || (input.provider === 'codex' ? 'Codex' : 'Claude'),
+			input.name || acp?.name || (input.provider === 'codex' ? 'Codex' : 'Claude'),
 			'Agent name',
 			40
 		);
@@ -1500,10 +1506,12 @@ export class Engine {
 			name,
 			handle,
 			role: typeof input.role === 'string' ? input.role.trim().slice(0, 4000) : '',
-			provider: input.provider,
+			provider: acp ? 'acp' : input.provider,
+			...(acp ? { agentId: acp.id, agentName: acp.name } : {}),
 			mode: MODES.includes(input.mode) ? input.mode : 'assess',
 			fullAccess: input.fullAccess === true || input.fullAccess === 'on',
-			model: typeof input.model === 'string' ? input.model.trim().slice(0, 100) : '',
+			// An ACP agent's model is set in its own config or command.
+			model: !acp && typeof input.model === 'string' ? input.model.trim().slice(0, 100) : '',
 			color: [0, 1, 2, 3, 4, 5, 6, 7].find((c) => !used.has(c)) ?? chat.members.length % 8,
 			sessionId: null,
 			status: 'idle',
@@ -1564,7 +1572,10 @@ export class Engine {
 		const chat = this.store.get('chats', chatId);
 		const m = chat.members.find((x) => x.id === memberId);
 		if (!m) throw new Error('Agent not found in this thread');
-		const model = typeof patch.model === 'string' ? patch.model.trim().slice(0, 100) : m.model;
+		const model =
+			typeof patch.model === 'string' && m.provider !== 'acp'
+				? patch.model.trim().slice(0, 100)
+				: m.model;
 		if (model !== m.model && m.status !== 'idle')
 			throw new Error('Stop this agent before changing its model');
 		if (patch.mode !== undefined) {
@@ -1585,6 +1596,7 @@ export class Engine {
 		}
 		if (patch.mcp !== undefined) {
 			const ok = mcpNameOk[m.provider];
+			if (!ok) throw new Error("An ACP agent's MCP servers are set in its own config");
 			if (
 				!Array.isArray(patch.mcp) ||
 				patch.mcp.length > 50 ||
@@ -1705,11 +1717,28 @@ export class Engine {
 		const linked = (d) =>
 			!!d && !!fs.statSync(path.join(d, '.git'), { throwIfNoEntry: false })?.isFile();
 		const mine = Engine.writes(member) ? checkout(chat) : undefined;
+		// ACP agents aren't confined to a checkout and may not report their edits, so a turn with one
+		// on either side locks every directory both threads span: the workspace, extra repositories and
+		// the checkout its edits show it moved into.
+		const spans = (c) =>
+			[
+				this.store.state.workspaces.find((x) => x.id === c.workspaceId)?.path,
+				...(c.extraDirs || []),
+				checkout(c)
+			].filter(Boolean);
+		const overlap = (a, b) =>
+			a.some((x) => b.some((y) => x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)));
+		const acp = member.provider === 'acp';
 		const holder =
-			mine !== undefined &&
+			(acp || mine !== undefined) &&
 			[...this.running.values()].find((r) => {
-				if (r.workspaceId !== w.id || !r.writer) return false;
-				const theirs = checkout(this.store.state.chats.find((c) => c.id === r.chatId));
+				if (!r.writer) return false;
+				const rc = this.store.state.chats.find((c) => c.id === r.chatId);
+				if (!rc) return false;
+				if (acp || rc.members.find((m) => m.id === r.memberId)?.provider === 'acp')
+					return overlap(spans(chat), spans(rc));
+				if (r.workspaceId !== w.id) return false;
+				const theirs = checkout(rc);
 				return mine && theirs ? mine === theirs : !linked(mine || theirs);
 			});
 		if (holder) {
@@ -1752,6 +1781,16 @@ export class Engine {
 	// Before a member's turn: rotate an oversized session, and make sure a fresh start in a long thread
 	// has an up-to-date summary. Returns true while a summary is being written; pump() retries after.
 	prepareContext(chat, member, w) {
+		// An ACP agent that can't reload a session starts over whenever its process does.
+		if (
+			member.provider === 'acp' &&
+			member.sessionId &&
+			!member.acpLoads &&
+			!this.sessions.has(`${chat.id}:${member.id}`)
+		) {
+			member.sessionId = null;
+			member.seen = 0;
+		}
 		const context = member.contextTokens || 0;
 		const rotate =
 			!!member.sessionId &&
@@ -1798,6 +1837,9 @@ export class Engine {
 		chat.summaryTriedAt = chat.messages.length;
 		this.changed();
 		const environment = w.environmentId ? this.store.get('environments', w.environmentId) : null;
+		// ACP agents have no one-shot mode, so a Claude or Codex teammate writes the summary.
+		const writer =
+			member.provider === 'acp' ? chat.members.find((m) => m.provider !== 'acp') : member;
 		return new Promise((resolve) => {
 			let out = '';
 			let child;
@@ -1817,8 +1859,12 @@ export class Engine {
 				done(null, 'Summary timed out');
 			}, SUMMARY_TIMEOUT_MS);
 			timer.unref?.();
+			if (!writer) {
+				done(null, 'No Claude or Codex agent in this thread to write a summary');
+				return;
+			}
 			try {
-				child = this.spawn(member.provider, summaryArgs(member.provider), {
+				child = this.spawn(writer.provider, summaryArgs(writer.provider), {
 					cwd: w.path,
 					env: this.workspaceEnv(w, environment),
 					detached: process.platform !== 'win32',
@@ -1837,7 +1883,7 @@ export class Engine {
 			child.on('error', (error) => done(null, error.message));
 			child.on('close', (code) => {
 				if (code !== 0) return done(null, `Summary exited with code ${code}`);
-				if (member.provider !== 'codex') return done(out);
+				if (writer.provider !== 'codex') return done(out);
 				// Codex --json: the reply is the last completed agent_message item.
 				let text = '';
 				for (const line of out.split('\n')) {
@@ -1871,7 +1917,9 @@ export class Engine {
 		});
 	}
 	// `attachments` may hold any file; PNG/JPEG/GIF/WebP become images agents see directly.
-	turn(chatId, text, attachments = []) {
+	// `interrupt`: the human is redirecting, so running agents this message goes to stop their turn
+	// and take it up next, instead of finishing first.
+	turn(chatId, text, attachments = [], interrupt = false) {
 		const chat = this.store.get('chats', chatId);
 		if (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS)
 			throw new Error(`Attach up to ${MAX_ATTACHMENTS} files`);
@@ -1926,8 +1974,25 @@ export class Engine {
 		const targets = this.route(chat, text, null);
 		for (const m of targets.length
 			? targets
-			: [chat.members.find((m) => m.id === chat.leadId) || chat.members[0]])
+			: [chat.members.find((m) => m.id === chat.leadId) || chat.members[0]]) {
+			const run = interrupt && this.running.get(`${chat.id}:${m.id}`);
+			if (run) {
+				// Like Stop, but only for this member; its session resumes on the turn queued below.
+				const stopped = chat.messages.findLast(
+					(x) => x.memberId === m.id && x.status === 'running'
+				);
+				if (stopped) Object.assign(stopped, { status: 'cancelled', redirected: true });
+				this.killSession(`${chat.id}:${m.id}`);
+				if (run.child) {
+					const child = run.child;
+					killGroup(child, 'SIGTERM');
+					setTimeout(() => {
+						if (this.running.get(`${chat.id}:${m.id}`) === run) killGroup(child, 'SIGKILL');
+					}, 3000).unref();
+				}
+			}
 			this.enqueue(chat, m, 0, 'you');
+		}
 		this.changed();
 		this.pump();
 		return chat;
@@ -1965,7 +2030,7 @@ export class Engine {
 			'- @you — the human running this thread',
 			...chat.members.map(
 				(m) =>
-					`- @${m.handle} — ${m.name}${m.id === member.id ? ' (this is you)' : ''}${m.id === chat.leadId ? ', thread lead' : ''} · ${m.provider}/${m.mode}${m.role ? ` · ${m.role.replace(/\s+/g, ' ').slice(0, 220)}` : ''}`
+					`- @${m.handle} — ${m.name}${m.id === member.id ? ' (this is you)' : ''}${m.id === chat.leadId ? ', thread lead' : ''} · ${m.agentName || m.provider}/${m.mode}${m.role ? ` · ${m.role.replace(/\s+/g, ' ').slice(0, 220)}` : ''}`
 			)
 		].join('\n');
 		const history = this.unseen(chat, member).filter((m) => m.text || m.role !== 'agent');
@@ -2031,6 +2096,9 @@ export class Engine {
 			files.length
 				? `The human attached ${files.length === 1 ? 'a file' : `${files.length} files`}. Read ${files.length === 1 ? 'it' : 'them'} from these absolute paths with your tools before replying (they are outside your working directory; do not edit them):\n${files.map((f) => `- ${f.name}${f.type ? ` (${f.type})` : ''}: ${f.path}`).join('\n')}`
 				: '',
+			chat.messages.findLast((m) => m.memberId === member.id && m.status !== 'running')?.redirected
+				? 'The human interrupted your last turn before you finished, to redirect you. Their newest message takes priority over what you were doing; check what you left half-done before continuing.'
+				: '',
 			`${job.by === 'you' ? 'The human addressed you.' : `@${job.by} mentioned you and is waiting for your reply.`} Reply now as ${member.name}.`
 		]
 			.filter(Boolean)
@@ -2057,7 +2125,10 @@ export class Engine {
 			.map((m) => m.id);
 		const t = this.beginTurn(chat, member, job, w);
 		if (member.provider === 'codex') this.runCodex(t, chat, member, w, environment, prompt, images);
-		else this.sendClaude(t, chat, member, w, environment, prompt, images);
+		else
+			this.sendClaude(t, chat, member, w, environment, prompt, images, () =>
+				this.prompt(chat, member, job, w, environment, images, files)
+			);
 		return t.msg;
 	}
 	// Opens an agent message and marks the member running. Every turn — one the human or a teammate
@@ -2209,6 +2280,9 @@ export class Engine {
 				}
 			}
 			if (data.type?.startsWith('item.')) codexItem(data.item, data.type === 'item.completed');
+			// From ACP agents (acp.js).
+			if (data.type === 'plan') msg.todos = data.todos;
+			if (data.type === 'usage') msg.contextTokens = member.contextTokens = data.used;
 			this.logEvent(chat, member, data);
 		};
 		const finish = (code, error, stderr = '') => {
@@ -2225,7 +2299,9 @@ export class Engine {
 					msg.error ||
 					(error?.code === 'ENOENT' && error.path === member.provider
 						? missingCli(member.provider)
-						: error?.message) ||
+						: error?.code === 'ENOENT' && member.provider === 'acp'
+							? `${error.path} not found on this computer. Install it, or fix its command in Settings → ACP agents.`
+							: error?.message) ||
 					stderr.trim() ||
 					`Agent exited with code ${code}`;
 				chat.error = msg.error;
@@ -2263,7 +2339,8 @@ export class Engine {
 			chatId: chat.id,
 			memberId: member.id,
 			workspaceId: w.id,
-			writer: Engine.writes(member),
+			// ACP agents may write in any mode (see acp.js).
+			writer: Engine.writes(member) || member.provider === 'acp',
 			child: null
 		};
 		return { key, msg, run, handle, finish };
@@ -2343,7 +2420,9 @@ export class Engine {
 	}
 	// Claude keeps one process per thread member. Each turn is a stream-json line on its stdin, and the
 	// `result` event ends the turn while the process (and any background task it armed) stays up.
-	sendClaude(t, chat, member, w, environment, prompt, images) {
+	// `fresh` rebuilds the prompt for a new session, for an ACP agent that couldn't reload its old one.
+	sendClaude(t, chat, member, w, environment, prompt, images, fresh) {
+		const asked = member.sessionId;
 		let s;
 		try {
 			s = this.ensureSession(chat, member, w, environment);
@@ -2354,7 +2433,41 @@ export class Engine {
 		s.turn = t;
 		s.stderr = '';
 		t.run.child = s.child;
-		s.child.stdin.write(agentInput(member, prompt, images));
+		if (s.acp)
+			s.acp
+				.prompt(async (sessionId) => {
+					if (!asked || sessionId === asked) return prompt;
+					// The prompt was written for the old session, so it lacks the summary and history.
+					// Catch the summary up first, as prepareContext does before a planned fresh start.
+					const behind =
+						chat.messages.length > SUMMARY_AFTER &&
+						chat.messages.length - (chat.summaryUpTo || 0) > RECENT_WITH_SUMMARY;
+					if (behind && !chat.summarizing) {
+						await this.summarize(chat, member, w);
+						this.changed();
+						// Stop ended the session while the summary was written; its process may not be gone yet.
+						if (s.dead) return null;
+					}
+					// Still a gap between the summary and the history the prompt can fit: say so.
+					const from = chat.messages.indexOf(freshHistory(chat)[0]);
+					if (from > (chat.summaryUpTo || 0)) {
+						chat.events.push(
+							`@${member.handle} · couldn't resume its session; ${from - (chat.summaryUpTo || 0)} messages between the summary and its recent history are missing (${chat.summaryError || 'summary not updated'})`
+						);
+						chat.events = chat.events.slice(-250);
+						this.changed();
+					}
+					member.sessionId = null;
+					const text = fresh();
+					member.sessionId = sessionId;
+					member.turns = 1;
+					member.contextTokens = 0;
+					return text;
+				}, images)
+				.then((started) => {
+					if (!started) this.killSession(s.key);
+				});
+		else s.child.stdin.write(agentInput(member, prompt, images));
 	}
 	ensureSession(chat, member, w, environment) {
 		const key = `${chat.id}:${member.id}`;
@@ -2362,19 +2475,65 @@ export class Engine {
 		if (live) return live;
 		const uploads = this.uploads(chat.id);
 		fs.mkdirSync(uploads, { recursive: true, mode: 0o700 });
+		const agent =
+			member.provider === 'acp' && this.store.state.acpAgents?.find((a) => a.id === member.agentId);
+		if (member.provider === 'acp' && !agent)
+			throw new Error(
+				`The ACP agent "${member.agentName}" is no longer in Settings → ACP agents. Add it back or remove this member.`
+			);
 		const mcp = this.mcpAccess(chat, member);
-		const child = this.spawn(
-			member.provider,
-			agentArgs(member, [], [uploads, ...(chat.extraDirs || [])], mcp.url),
-			{
-				cwd: w.path,
-				env: { ...this.workspaceEnv(w, environment), ...mcp.env },
-				detached: process.platform !== 'win32',
-				stdio: ['pipe', 'pipe', 'pipe']
-			}
-		);
+		const [bin, ...args] = agent
+			? agent.command.split(/\s+/)
+			: [member.provider, ...agentArgs(member, [], [uploads, ...(chat.extraDirs || [])], mcp.url)];
+		const child = this.spawn(bin, args, {
+			cwd: w.path,
+			env: { ...this.workspaceEnv(w, environment), ...mcp.env },
+			detached: process.platform !== 'win32',
+			stdio: ['pipe', 'pipe', 'pipe']
+		});
 		const s = { key, chat, member, w, child, pending: '', stderr: '', turn: null, dead: false };
 		s.mcpToken = mcp.token;
+		s.line = (line) => {
+			const data = this.parseLine(chat, line);
+			if (data && s.acp) s.acp.receive(data);
+			else if (data) this.sessionEvent(s, data);
+		};
+		if (agent) {
+			s.acp = new AcpClient((line) => child.stdin.write(line), {
+				emit: (data) => this.sessionEvent(s, data),
+				writes: () => Engine.writes(member)
+			});
+			s.acp
+				.start({
+					cwd: w.path,
+					sessionId: member.sessionId,
+					// Corpus tools only reach agents that take MCP over HTTP. "offered" becomes "connected"
+					// once the agent calls one (mcpAgent).
+					mcp: (caps) => {
+						member.acpLoads = !!caps.loadSession;
+						member.corpusTools = !mcp.url
+							? null
+							: caps.mcpCapabilities?.http
+								? 'offered'
+								: 'not offered (the agent has no HTTP MCP support)';
+						return mcp.url && caps.mcpCapabilities?.http
+							? [
+									{
+										type: 'http',
+										name: 'corpus',
+										url: mcp.url,
+										headers: [{ name: 'Authorization', value: `Bearer ${mcp.token}` }]
+									}
+								]
+							: [];
+					}
+				})
+				.then((sessionId) => {
+					member.sessionId = sessionId;
+					this.changed();
+				})
+				.catch(() => {});
+		}
 		this.sessions.set(key, s);
 		member.live = true;
 		child.stdout.setEncoding('utf8');
@@ -2383,7 +2542,7 @@ export class Engine {
 			s.pending += chunk.toString();
 			const lines = s.pending.split('\n');
 			s.pending = lines.pop();
-			for (const line of lines) this.sessionLine(s, line);
+			for (const line of lines) s.line(line);
 			if (s.pending.length > 2 * 1024 * 1024) s.pending = s.pending.slice(-65536);
 		});
 		child.stderr.on('data', (chunk) => {
@@ -2398,9 +2557,7 @@ export class Engine {
 		child.stdin.on('error', () => {});
 		return s;
 	}
-	sessionLine(s, line) {
-		const data = this.parseLine(s.chat, line);
-		if (!data) return;
+	sessionEvent(s, data) {
 		if (data.type === 'result' && typeof data.total_cost_usd === 'number') {
 			// A live process reports the running total of everything it has spent, so keep only what this
 			// turn added. (Adding the totals up counted each earlier turn again on every result.)
@@ -2439,8 +2596,9 @@ export class Engine {
 			this.sessions.delete(s.key);
 			s.member.live = false;
 		}
-		if (s.pending) this.sessionLine(s, s.pending);
+		if (s.pending) s.line(s.pending);
 		s.pending = '';
+		s.acp?.close();
 		const t = s.turn;
 		s.turn = null;
 		if (t) t.finish(code, error, s.stderr);
@@ -2595,6 +2753,10 @@ export class Engine {
 		const t = this.mcpTokens.get(token);
 		const chat = t && this.store.state.chats.find((c) => c.id === t.chatId);
 		const member = chat?.members.find((m) => m.id === t.memberId);
+		if (member?.corpusTools === 'offered') {
+			member.corpusTools = 'connected';
+			this.changed();
+		}
 		return member ? { chat, member, canWrite: Engine.writes(member) } : null;
 	}
 	// The MCP servers on the thread lead's own CLI account.
@@ -2602,6 +2764,8 @@ export class Engine {
 		const chat = this.store.get('chats', chatId);
 		const lead = chat.members.find((m) => m.id === chat.leadId) || chat.members[0];
 		const w = this.store.get('workspaces', chat.workspaceId);
+		if (lead.provider === 'acp')
+			throw new Error("An ACP agent's MCP servers are set in its own config");
 		const out = await command(
 			lead.provider,
 			lead.provider === 'codex' ? ['mcp', 'list', '--json'] : ['mcp', 'list'],

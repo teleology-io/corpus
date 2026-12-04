@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { parseAcpAgents } from './acp.js';
 import { chooseDirectory, listDirectories } from './directories.js';
 import { listDirectory, readFilePreview, saveFile, searchFiles, serveRaw } from './files.js';
 import {
@@ -720,6 +721,12 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				engine.changed();
 				result = {};
 				break;
+			case 'acp-agents':
+				// Agents that speak the Agent Client Protocol, one "Name: command" per line, per machine.
+				store.state.acpAgents = parseAcpAgents(body.agents);
+				engine.changed();
+				result = { agents: store.state.acpAgents };
+				break;
 			case 'memory':
 				result = engine.memoryAction(body.workspaceId, body.action, body.factId, body.value);
 				break;
@@ -756,7 +763,12 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			case 'turn':
 				// Corpus tools act in the workspace the human last wrote from.
 				store.get('chats', body.chatId).corpusWorkspaceId = corpusWorkspaceId;
-				result = engine.turn(body.chatId, body.text, body.attachments ?? body.images);
+				result = engine.turn(
+					body.chatId,
+					body.text,
+					body.attachments ?? body.images,
+					body.interrupt === true
+				);
 				break;
 			case 'cancel':
 				engine.cancel(body.chatId);

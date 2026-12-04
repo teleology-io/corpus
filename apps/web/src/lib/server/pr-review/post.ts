@@ -8,15 +8,14 @@ const quiet = (text: string) => text.replace(/@(?=[\w-])/g, '@​');
 function renderFinding(f: Finding) {
 	// The user's own words, so they post as written, mentions included.
 	if (f.custom) return f.custom;
-	const label = `${f.severity}${f.disputed ? ' (disputed)' : ''}`;
 	// The label stays outside the rewording, so no voice can change how serious a finding reads.
-	if (f.voiced) return quiet(`**${label}**\n\n${f.voiced}`);
+	const label = `**${f.severity[0].toUpperCase()}${f.severity.slice(1)}${f.disputed ? ' (disputed)' : ''}:**`;
+	if (f.voiced) return quiet(`${label} ${f.voiced}`);
 	return quiet(
 		[
-			`**${label}: ${f.title}**`,
-			f.trigger && `Trigger: ${f.trigger}`,
-			f.impact && `Impact: ${f.impact}`,
-			f.fix && `Fix: ${f.fix}`
+			`${label} ${f.title}`,
+			[f.trigger, f.impact].filter(Boolean).join(' '),
+			f.fix && `Suggested fix: ${f.fix}`
 		]
 			.filter(Boolean)
 			.join('\n\n')
@@ -39,11 +38,11 @@ export function buildGithubReview(findings: Finding[], patch: string) {
 			comments.push({ path: f.file, line: f.line, body: renderFinding(f) });
 		else unanchored.push(f);
 	}
-	const body = [
-		`Integration Review: ${live.length} finding${live.length === 1 ? '' : 's'}.`,
-		...unanchored.map(
-			(f) => `${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`\n\n` : ''}${renderFinding(f)}`
+	// Inline comments speak for themselves; the body only carries what couldn't be anchored to a line.
+	const body = unanchored
+		.map(
+			(f) => `${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`: ` : ''}${renderFinding(f)}`
 		)
-	].join('\n\n---\n\n');
+		.join('\n\n');
 	return { body, comments, ids: live.map((f) => f.id) };
 }

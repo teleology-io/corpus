@@ -193,7 +193,8 @@ export async function postPullReview(
 		body: JSON.stringify({
 			commit_id: review.commitSha,
 			event: review.event ?? 'COMMENT',
-			body: review.body,
+			// Omitted when empty: a review made only of line comments needs no summary.
+			body: review.body || undefined,
 			comments: review.comments.map((c) => ({
 				path: c.path,
 				line: c.line,

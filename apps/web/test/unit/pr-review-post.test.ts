@@ -63,6 +63,10 @@ describe('buildGithubReview', () => {
 		expect(built.comments[0].body).toBe('Nit: @sam can we rename this?');
 	});
 
+	it('leaves the body empty when every finding is a line comment', () => {
+		expect(buildGithubReview([finding({})], patch).body).toBe('');
+	});
+
 	it('labels disputed findings', () => {
 		expect(buildGithubReview([finding({ disputed: true })], patch).comments[0].body).toContain(
 			'(disputed)'
@@ -74,7 +78,7 @@ describe('buildGithubReview', () => {
 			[finding({ severity: 'blocker', disputed: true, voiced: 'this one will bite you' })],
 			patch
 		).comments[0].body;
-		expect(body).toBe('**blocker (disputed)**\n\nthis one will bite you');
+		expect(body).toBe('**Blocker (disputed):** this one will bite you');
 	});
 
 	it('keeps voiced findings that cannot anchor in the body', () => {

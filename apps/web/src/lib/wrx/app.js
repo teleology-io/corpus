@@ -2297,7 +2297,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	}
 	function reviewPreviewPanel(reviewId) {
 		if (reviewPreview?.reviewId !== reviewId) return '';
-		return `<section class="review-preview"><h4>Preview: this posts to GitHub as your account, comment-only</h4>${reviewPreview.headMoved ? '<p class="review-warning">New commits landed since this review. Re-review before posting.</p>' : ''}<pre>${esc(reviewPreview.body)}</pre>${reviewPreview.comments.map((c) => `<code>${esc(c.path)}:${esc(c.line)}</code><pre>${esc(c.body)}</pre>`).join('')}<div class="actions"><button data-review-preview-close>Cancel</button>${reviewPreview.headMoved ? '' : `<button data-review-approve="${esc(reviewId)}">Approve with these comments</button><button class="primary" data-review-post="${esc(reviewId)}">Post to GitHub</button>`}</div></section>`;
+		return `<section class="review-preview"><h4>Preview: this posts to GitHub as your account, comment-only</h4>${reviewPreview.headMoved ? '<p class="review-warning">New commits landed since this review. Re-review before posting.</p>' : ''}${reviewPreview.body ? `<pre>${esc(reviewPreview.body)}</pre>` : ''}${reviewPreview.comments.map((c) => `<code>${esc(c.path)}:${esc(c.line)}</code><pre>${esc(c.body)}</pre>`).join('')}<div class="actions"><button data-review-preview-close>Cancel</button>${reviewPreview.headMoved ? '' : `<button data-review-approve="${esc(reviewId)}">Approve with these comments</button><button class="primary" data-review-post="${esc(reviewId)}">Post to GitHub</button>`}</div></section>`;
 	}
 	const REVIEW_STAGES = [
 		['preparing', 'Get the code'],

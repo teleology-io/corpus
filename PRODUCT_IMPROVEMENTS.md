@@ -59,11 +59,6 @@ permissions each role gets should be visible.
 Let Conductor tasks attach a screenshot (or short recording) from the Run tab's dev server to the card or
 PR, as Cursor's cloud agents do. Off by default, since it costs time and tokens.
 
-## 5. Spend limits
-
-Threads show their cost but nothing stops a runaway task. A per-thread or per-task limit that pauses the
-agent and asks the human first.
-
 ## Deferred
 
 - A full IDE, more autonomous agents, or another memory system: crowded or adds complexity before the

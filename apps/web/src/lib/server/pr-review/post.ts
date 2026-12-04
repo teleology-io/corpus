@@ -8,15 +8,10 @@ const quiet = (text: string) => text.replace(/@(?=[\w-])/g, '@​');
 function renderFinding(f: Finding) {
 	// The user's own words, so they post as written, mentions included.
 	if (f.custom) return f.custom;
-	// The label stays outside the rewording, so no voice can change how serious a finding reads.
-	const label = `**${f.severity[0].toUpperCase()}${f.severity.slice(1)}${f.disputed ? ' (disputed)' : ''}:**`;
-	if (f.voiced) return quiet(`${label} ${f.voiced}`);
+	// No severity label: a person's review comment doesn't grade itself. Severity stays in the app.
+	if (f.voiced) return quiet(f.voiced);
 	return quiet(
-		[
-			`${label} ${f.title}`,
-			[f.trigger, f.impact].filter(Boolean).join(' '),
-			f.fix && `Suggested fix: ${f.fix}`
-		]
+		[f.title, [f.trigger, f.impact].filter(Boolean).join(' '), f.fix && `Suggested fix: ${f.fix}`]
 			.filter(Boolean)
 			.join('\n\n')
 	);

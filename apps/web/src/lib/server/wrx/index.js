@@ -21,7 +21,8 @@ import {
 	markSeen,
 	repositoryRoot
 } from './core.js';
-import { optionalEnv } from '@corpus/db';
+import { and, eq, isNull } from 'drizzle-orm';
+import { db, optionalEnv, schema } from '@corpus/db';
 import { searchRank } from '../search-matching.js';
 import { Terminals } from './terminal.js';
 import { hasState } from './state-db.js';
@@ -730,6 +731,13 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			case 'memory':
 				result = engine.memoryAction(body.workspaceId, body.action, body.factId, body.value);
 				break;
+			case 'review-seen':
+				store.state.reviewInbox = (store.state.reviewInbox || []).filter(
+					(r) => !body.ids?.includes(r.id)
+				);
+				engine.changed();
+				result = {};
+				break;
 			case 'seen':
 				markSeen(store.state.chats, body.seen);
 				engine.changed();
@@ -896,6 +904,60 @@ async function probeRuntimes() {
 if (!globalThis.__wrxProbe) {
 	globalThis.__wrxProbe = setInterval(probeRuntimes, 15000);
 	globalThis.__wrxProbe.unref();
+}
+
+// New GitHub review requests go in "Needs you" too, opening the PR in Reviews. The worker syncs them
+// into the database from its own process, so each loaded host compares the open ones with the ids
+// it saw last time. The first check only records them: requests from before this aren't news.
+export async function checkReviewRequests() {
+	const { integrationItem: item, integrationConnection: conn } = schema;
+	for (const [userId, { store, engine }] of hosts) {
+		let open;
+		try {
+			open = await db
+				.select({ id: item.id, title: item.title, pr: item.subtitle, payload: item.payload })
+				.from(item)
+				.innerJoin(conn, eq(item.connectionId, conn.id))
+				.where(
+					and(
+						eq(conn.userId, userId),
+						eq(conn.provider, 'github'),
+						eq(item.kind, 'review_request'),
+						isNull(item.resolvedAt)
+					)
+				);
+		} catch (error) {
+			console.warn('[wrx] review request check failed:', error.message);
+			return;
+		}
+		const known = store.state.reviewRequests;
+		const ids = open.map((r) => r.id);
+		if (known && ids.length === known.length && ids.every((id) => known.includes(id))) continue;
+		store.state.reviewRequests = ids;
+		const fresh = known ? open.filter((r) => !known.includes(r.id)) : [];
+		store.state.reviewInbox = [
+			// A request that's gone (reviewed elsewhere, closed, withdrawn) no longer needs you.
+			...(store.state.reviewInbox || []).filter(
+				(r) =>
+					!fresh.some((f) => f.id === r.itemId) &&
+					(r.status !== 'requested' || ids.includes(r.itemId))
+			),
+			...fresh.map((r) => ({
+				id: `request:${r.id}`,
+				itemId: r.id,
+				title: r.title,
+				pr: r.pr || '',
+				status: 'requested',
+				author: r.payload?.author ?? null,
+				at: now()
+			}))
+		].slice(-20);
+		engine.changed();
+	}
+}
+if (!globalThis.__wrxReviewRequests) {
+	globalThis.__wrxReviewRequests = setInterval(() => void checkReviewRequests(), 60000);
+	globalThis.__wrxReviewRequests.unref();
 }
 
 // ----- Corpus MCP bridge (lib/server/mcp) -----
@@ -1101,6 +1163,21 @@ export function conductorChat(userId, chatId) {
 		// A reviewer is at work: the thread is in its review step.
 		reviewing: chat.members.some((m) => m.mode === 'review' && m.status === 'running')
 	};
+}
+
+/**
+ * Lists an external review that just ended in "Needs you", until the human dismisses or opens it.
+ * Kept in Workbench state so it survives a restart. Reviews the human stopped aren't listed.
+ * @param {string} userId
+ * @param {{ id: string, itemId: string, title: string, pr: string, status: string, findings: number }} review
+ */
+export function reviewEnded(userId, review) {
+	const { store, engine } = host(userId);
+	store.state.reviewInbox = [
+		...(store.state.reviewInbox || []).filter((r) => r.itemId !== review.itemId),
+		{ ...review, at: new Date().toISOString() }
+	].slice(-20);
+	engine.changed();
 }
 
 /** Posts the user's note into the thread, which wakes its lead agent. */

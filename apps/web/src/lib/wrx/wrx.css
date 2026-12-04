@@ -4303,6 +4303,22 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 	justify-content: flex-end;
 	gap: 10px;
 }
+.wrx .review-approval {
+	padding: 2px 8px;
+	border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+	border-radius: 999px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+.wrx .review-approval.yay {
+	color: var(--success);
+}
+.wrx .review-approval.maybe {
+	color: var(--warning);
+}
+.wrx .review-approval.nay {
+	color: var(--error);
+}
 .wrx .review-summary {
 	margin: 0 0 12px;
 	padding-bottom: 12px;

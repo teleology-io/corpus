@@ -17,6 +17,7 @@ import {
 	type PullRef
 } from '@corpus/core/integrations';
 import { agentEnv, command } from '../wrx/core.js';
+import { reviewEnded } from '../wrx/index.js';
 import { buildBundle, removeTree } from './bundle';
 import { liveFindings, uniqueIds, type Finding } from './findings';
 import { DEFAULT_SLOTS, resolveSlots, reviewPullRequest, ROLES } from './orchestrate';
@@ -326,13 +327,26 @@ export async function startExternalReview(userId: string, itemId: string) {
 		liveProgress.set(row.id, progress);
 		const controller = new AbortController();
 		controllers.set(row.id, controller);
-		void execute(userId, row.id, token, ref, pr, progress, previous, controller.signal).finally(
-			() => {
+		void execute(userId, row.id, token, ref, pr, progress, previous, controller.signal)
+			.finally(() => {
 				release(userId, itemId);
 				liveProgress.delete(row.id);
 				controllers.delete(row.id);
-			}
-		);
+			})
+			.then(async () => {
+				// "Needs you" in Workbench, unless the human stopped it themselves.
+				const done = await ownReview(userId, row.id);
+				if (done.status === 'cancelled') return;
+				reviewEnded(userId, {
+					id: row.id,
+					itemId,
+					title: pr.title,
+					pr: `${ref.owner}/${ref.repo}#${ref.number}`,
+					status: done.status,
+					findings: liveFindings(done.findings as unknown as Finding[]).length
+				});
+			})
+			.catch((e) => console.error('Review notification failed', e));
 		return row;
 	} catch (e) {
 		release(userId, itemId);
@@ -459,6 +473,7 @@ async function execute(
 				notReviewed: outcome.notReviewed,
 				notices: [...notices, ...outcome.notices],
 				costUsd: outcome.costUsd,
+				approval: outcome.approval,
 				error: signal.aborted ? null : outcome.error
 			})
 			.where(eq(review.id, id));

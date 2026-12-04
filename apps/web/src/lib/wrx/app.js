@@ -98,6 +98,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 	// before the server's ack arrives.
 	const inboxToasts = new Map();
 	let seenPosted = null;
+	// Ended reviews already marked seen from this page, so each is posted once.
+	const reviewSeenPosted = new Set();
 	const btn = (label, action, symbol = 'plus', cls = '') =>
 		`<button class="${cls}" data-action="${action}">${icon(symbol)}${label}</button>`;
 	async function api(route, body) {
@@ -358,6 +360,55 @@ export function mountWrx(root, { onSidebar } = {}) {
 					if (!destroyed) render();
 				}
 			});
+		}
+		// New review requests and external reviews that ended: a sticky toast each from any tab, gone
+		// once dismissed or once the PR's card is open in Reviews.
+		const reviewInbox = state.reviewInbox || [];
+		const viewed = reviewInbox.filter((r) => tab === 'reviews' && reviewOpen.has(r.itemId));
+		const unposted = viewed.filter((r) => !reviewSeenPosted.has(r.id)).map((r) => r.id);
+		if (unposted.length) {
+			for (const id of unposted) reviewSeenPosted.add(id);
+			void api('review-seen', { ids: unposted }).catch(() => {
+				for (const id of unposted) reviewSeenPosted.delete(id);
+			});
+		}
+		const reviewsWaiting = new Map(
+			reviewInbox.filter((r) => !viewed.includes(r)).map((r) => [`wrx-review:${r.id}`, r])
+		);
+		for (const t of [...toasts])
+			if (t.key?.startsWith('wrx-review:') && !reviewsWaiting.has(t.key)) {
+				dismiss(t.id);
+				inboxToasts.delete(t.key);
+			}
+		for (const [key, r] of reviewsWaiting) {
+			if (inboxToasts.get(key) === r.at) continue;
+			inboxToasts.set(key, r.at);
+			const requested = r.status === 'requested';
+			notify(
+				`Review ${requested ? 'requested' : r.status === 'failed' ? 'failed' : 'done'}: ${r.title || r.pr}`,
+				{
+					key,
+					sticky: true,
+					tone: ['failed', 'partial', 'interrupted'].includes(r.status)
+						? 'error'
+						: r.status === 'clean'
+							? 'success'
+							: 'info',
+					body: requested
+						? [r.pr, r.author && `by ${r.author}`].filter(Boolean).join(' · ')
+						: `${r.pr} · ${r.status === 'findings' ? plural(r.findings, 'finding') : REVIEW_STATES[r.status]?.[0] || r.status}`,
+					href: `/workbench?tab=reviews&review=${encodeURIComponent(r.itemId)}`,
+					ondismiss: async () => {
+						try {
+							await api('review-seen', { ids: [r.id] });
+						} catch (e) {
+							inboxToasts.delete(key);
+							toast(`Couldn't dismiss the review of ${r.pr}: ${e.message}`, 'error');
+							if (!destroyed) render();
+						}
+					}
+				}
+			);
 		}
 		const box = $('#message');
 		if (box && box.value !== (drafts.get(chatId) || '')) box.value = drafts.get(chatId) || '';
@@ -2487,6 +2538,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 				`<a href="${esc(r.postedUrl)}" target="_blank" rel="noreferrer">Posted to GitHub</a>`,
 			canPost &&
 				`<button class="text-button" data-review-preview="${esc(r.id)}">Preview and post</button>`,
+			r.approval != null &&
+				`<span class="review-approval ${r.approval >= 7 ? 'yay' : r.approval >= 4 ? 'maybe' : 'nay'}" title="How strongly the reviewers would approve this commit, averaged">${esc(r.approval)}/10 to approve</span>`,
 			canApprove && `<button data-review-approve="${esc(r.id)}">Approve</button>`
 		]
 			.filter(Boolean)
@@ -4367,7 +4420,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		events.addEventListener('open', soon);
 	}
 	// Deep links from Corpus (dashboard tasks, ⌘K search):
-	// /workbench?workspace=<id>&tab=<tab>&chat=<id> or ?dialog=environments
+	// /workbench?workspace=<id>&tab=<tab>&chat=<id>, ?review=<PR item id> or ?dialog=environments
 	function applyLink(params) {
 		focusMessage = params.get('message');
 		scrolledMessage = null;
@@ -4387,6 +4440,12 @@ export function mountWrx(root, { onSidebar } = {}) {
 		) {
 			tab = params.get('tab');
 			if (tab === 'run') reloadRunner();
+		}
+		// From a "Needs you" review toast: open that review's card.
+		if (params.get('review')) {
+			tab = 'reviews';
+			reviewOpen.add(params.get('review'));
+			if (state) void loadExternalReviews().catch(() => {});
 		}
 		if (params.get('chat')) {
 			if (params.get('chat') !== chatId) stopDictation();

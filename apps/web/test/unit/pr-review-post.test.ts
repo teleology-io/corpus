@@ -67,18 +67,15 @@ describe('buildGithubReview', () => {
 		expect(buildGithubReview([finding({})], patch).body).toBe('');
 	});
 
-	it('labels disputed findings', () => {
-		expect(buildGithubReview([finding({ disputed: true })], patch).comments[0].body).toContain(
-			'(disputed)'
+	it('posts no severity label, even on a disputed blocker', () => {
+		const [raw, voiced] = [{}, { voiced: 'this one will bite you' }].map(
+			(over) =>
+				buildGithubReview([finding({ severity: 'blocker', disputed: true, ...over })], patch)
+					.comments[0].body
 		);
-	});
-
-	it('posts the voiced text with a severity label the voice cannot change', () => {
-		const body = buildGithubReview(
-			[finding({ severity: 'blocker', disputed: true, voiced: 'this one will bite you' })],
-			patch
-		).comments[0].body;
-		expect(body).toBe('**Blocker (disputed):** this one will bite you');
+		expect(raw.startsWith('Bad')).toBe(true);
+		expect(voiced).toBe('this one will bite you');
+		for (const body of [raw, voiced]) expect(body).not.toMatch(/blocker|major|minor|disputed/i);
 	});
 
 	it('keeps voiced findings that cannot anchor in the body', () => {

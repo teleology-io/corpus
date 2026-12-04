@@ -38,6 +38,7 @@ const finding = (over: Partial<Finding> = {}): Finding => ({
 
 const clean: ReviewerResult = {
 	verdict: 'clean',
+	approval: null,
 	summary: '',
 	notReviewed: [],
 	findings: [],
@@ -46,6 +47,19 @@ const clean: ReviewerResult = {
 };
 
 describe('parseReview', () => {
+	it('reads an approval score from 0 to 10, and drops a bad one without failing', () => {
+		const score = (approval: unknown) =>
+			parseReview(
+				fenced('review-findings', { verdict: 'clean', approval, findings: [] }),
+				'breaker'
+			)?.approval;
+		expect(score(8)).toBe(8);
+		expect(score(0)).toBe(0);
+		expect(score(11)).toBeNull();
+		expect(score('9')).toBeNull();
+		expect(score(undefined)).toBeNull();
+	});
+
 	it('reads the last block, so quoted examples earlier do not win', () => {
 		const text = `${fenced('review-findings', { verdict: 'clean', findings: [] })}\nthen\n${fenced('review-findings', { verdict: 'findings', findings: [rawFinding] })}`;
 		const parsed = parseReview(text, 'breaker');

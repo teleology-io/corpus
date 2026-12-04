@@ -2,6 +2,7 @@
 import {
 	applyCrosscheck,
 	finalStatus,
+	liveBlockers,
 	liveFindings,
 	parseCrosscheck,
 	parseReview,
@@ -82,6 +83,8 @@ export interface ReviewOutcome {
 	notices: string[];
 	costUsd: number;
 	error: string | null;
+	/** Should this commit be approved, 0 to 10: the reviewers' average. Null when neither scored it. */
+	approval: number | null;
 }
 
 export async function reviewPullRequest(input: {
@@ -165,7 +168,14 @@ export async function reviewPullRequest(input: {
 		}
 	}
 
+	const scores = results.flatMap((r) => (r?.approval == null ? [] : [r.approval]));
+	const average = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
 	const base = {
+		// A blocker that survived the cross-check caps it, whatever a reviewer scored before that.
+		approval:
+			average == null
+				? null
+				: Math.round(Math.min(average, liveBlockers(findings).length ? 3 : 10)),
 		summary: results.map((r) => r?.summary).find(Boolean) ?? '',
 		findings,
 		previous: resolvePrevious(input.previous ?? [], results),

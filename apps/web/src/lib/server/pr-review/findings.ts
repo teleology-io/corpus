@@ -42,6 +42,8 @@ export function uniqueIds<T extends { id: string }>(findings: T[]): T[] {
 
 export interface ReviewerResult {
 	verdict: 'clean' | 'findings';
+	/** How strongly this reviewer would approve merging, 0 to 10. Null when it gave no valid score. */
+	approval: number | null;
 	/** What the change does, in the reviewer's words. Empty when it gave none. */
 	summary: string;
 	notReviewed: { path: string; reason: string }[];
@@ -131,6 +133,11 @@ export function parseReview(text: string, reviewer: ReviewerRole): ReviewerResul
 		}
 	return {
 		verdict: raw.verdict,
+		// Optional: a missing or out-of-range score costs the score, never the findings.
+		approval:
+			typeof raw.approval === 'number' && raw.approval >= 0 && raw.approval <= 10
+				? raw.approval
+				: null,
 		summary: asText(raw.summary).slice(0, MAX_SUMMARY_LENGTH),
 		notReviewed,
 		findings: uniqueIds(findings),

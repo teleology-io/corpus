@@ -59,6 +59,32 @@ describe('reviewPullRequest', () => {
 		expect(calls).toEqual({ integrator: 1, breaker: 1 });
 	});
 
+	it("averages the reviewers' approval, capped by a blocker that survived", async () => {
+		const scored = (approval: number, text = clean) =>
+			text.replace('{', `{"approval":${approval},`);
+		let { run } = agents({
+			integrator: () => ok(scored(9)),
+			breaker: () => ok(scored(6))
+		});
+		expect((await review(run)).approval).toBe(8);
+
+		({ run } = agents({ integrator: () => ok(clean), breaker: () => ok(clean) }));
+		expect((await review(run)).approval).toBeNull();
+
+		// The breaker scored before the integrator confirmed its blocker.
+		({ run } = agents({
+			integrator: () => ok(scored(9)),
+			breaker: () => ok(scored(8, blocker('race'))),
+			'integrator-check': () =>
+				ok(
+					fenced('review-crosscheck', {
+						results: [{ id: 'breaker:race', status: 'confirmed', evidence: ['a.ts:1'] }]
+					})
+				)
+		}));
+		expect((await review(run)).approval).toBe(3);
+	});
+
 	it('cross-examines only the other reviewer and drops on evidence', async () => {
 		const { run, calls } = agents({
 			integrator: () => ok(clean),

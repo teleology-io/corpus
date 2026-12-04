@@ -143,6 +143,8 @@ export const prReview = pgTable(
 			.notNull()
 			.default([]),
 		error: text('error'),
+		/** Should this commit be approved, 0 to 10: the reviewers' average. Null when not scored. */
+		approval: integer('approval'),
 		/** What the change does, in the reviewers' words. Plain text from untrusted output. */
 		summary: text('summary'),
 		/** How much the run covered and where its time went, for the reviewed-commit and coverage line. */

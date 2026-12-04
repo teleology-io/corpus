@@ -8,17 +8,20 @@ import { db, schema } from '@corpus/db';
 import { accessToken } from '@corpus/db/connections';
 import {
 	parsePullRef,
+	postLineComment,
 	postPullReview,
 	pullDetails,
 	pullDiff,
 	pullHeads,
+	pullLineComments,
 	pullTarball,
+	replyLineComment,
 	type PullHead,
 	type PullRef
 } from '@corpus/core/integrations';
 import { agentEnv, command } from '../wrx/core.js';
 import { reviewEnded } from '../wrx/index.js';
-import { buildBundle, removeTree } from './bundle';
+import { buildBundle, countImporters, removeTree } from './bundle';
 import { liveFindings, uniqueIds, type Finding } from './findings';
 import { DEFAULT_SLOTS, resolveSlots, reviewPullRequest, ROLES } from './orchestrate';
 import { buildGithubReview } from './post';
@@ -281,10 +284,61 @@ async function ownReview(userId: string, reviewId: string) {
 	return { ...row, findings: withUniqueIds(row.findings) };
 }
 
-/** The PR's current diff, for reading next to the findings. */
+/** The PR's current diff with its line comments, for reading and commenting next to the findings. */
 export async function externalReviewDiff(userId: string, itemId: string) {
 	const { connection, ref } = await ownItem(userId, itemId);
-	return pullDiff(await accessToken(connection), ref);
+	const token = await accessToken(connection);
+	const [diff, threads] = await Promise.all([pullDiff(token, ref), pullLineComments(token, ref)]);
+	// commitSha is the live head new comments anchor to; the client keys its cache on its own headSha.
+	return { ...diff, commitSha: threads.headSha, comments: threads.comments };
+}
+
+const MAX_LINE_COMMENT_LENGTH = 20000;
+const commentText = (body: unknown) => {
+	const text = typeof body === 'string' ? body.trim() : '';
+	if (!text) error(400, 'Write a comment first.');
+	if (text.length > MAX_LINE_COMMENT_LENGTH) error(400, 'That comment is too long.');
+	return text;
+};
+
+/**
+ * Posts your own line comment to GitHub right away, as written. GitHub refuses lines outside the diff
+ * and ranges that cross hunks, and that refusal comes back as the error.
+ */
+export async function postExternalLineComment(
+	userId: string,
+	itemId: string,
+	input: Record<string, unknown>
+) {
+	const { connection, ref } = await ownItem(userId, itemId);
+	const line = Number(input.line);
+	const startLine = Number(input.startLine) || undefined;
+	const side = input.side === 'LEFT' ? 'LEFT' : 'RIGHT';
+	if (typeof input.path !== 'string' || !input.path || !Number.isInteger(line) || line < 1)
+		error(400, 'Pick a line in the diff.');
+	if (typeof input.commitSha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(input.commitSha))
+		error(400, 'Reload the diff and try again.');
+	await postLineComment(await accessToken(connection), ref, {
+		commitSha: input.commitSha,
+		path: input.path,
+		line,
+		side,
+		startLine,
+		body: commentText(input.body)
+	});
+}
+
+/** Replies to an existing line comment's conversation on GitHub right away. */
+export async function replyExternalLineComment(
+	userId: string,
+	itemId: string,
+	commentId: unknown,
+	body: unknown
+) {
+	const { connection, ref } = await ownItem(userId, itemId);
+	const id = Number(commentId);
+	if (!Number.isSafeInteger(id) || id < 1) error(400, 'Comment not found');
+	await replyLineComment(await accessToken(connection), ref, id, commentText(body));
 }
 
 /** Starts in the background and returns the running row. Failures end up on the row, not lost. */
@@ -398,7 +452,12 @@ async function execute(
 ) {
 	const dir = bundleDir(userId, id);
 	const report = progressReporter(progress);
-	let coverage: { files: number; diffPartial: boolean; hasTree: boolean } | null = null;
+	let coverage: {
+		files: number;
+		diffPartial: boolean;
+		hasTree: boolean;
+		importers?: Record<string, number>;
+	} | null = null;
 	const stats = () => (coverage ? { ...coverage, timings: stageTimings(progress) } : null);
 	// Started before anything else: the diff and the code download overlap the CLI check.
 	const diff = pullDiff(token, ref);
@@ -424,6 +483,21 @@ async function execute(
 		});
 		coverage = { files: bundle.files, diffPartial: bundle.diffPartial, hasTree: bundle.hasTree };
 		if (signal.aborted) throw new Error('Review stopped');
+		// Blast radius per changed file, counted while the reviewers read. Deleted files keep their old path.
+		const importers = bundle.hasTree
+			? countImporters(
+					path.join(dir, 'tree'),
+					[
+						...new Set(
+							[...(await diff).patch.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((m) => m[1])
+						)
+					],
+					signal
+				).catch((e) => {
+					console.error('Counting importers failed', e);
+					return undefined;
+				})
+			: Promise.resolve(undefined);
 		await db
 			.update(review)
 			.set({ treeSha: bundle.treeSha, slots, notices, stats: stats() })
@@ -460,6 +534,7 @@ async function execute(
 				progress: report
 			}
 		});
+		if (coverage) coverage.importers = await importers;
 		await db
 			.update(review)
 			.set({
@@ -539,32 +614,53 @@ export async function previewGithubReview(userId: string, reviewId: string) {
 const APPROVABLE = ['clean', 'findings', 'partial'];
 
 /**
- * Approves on GitHub as you. Findings not yet posted or dismissed go with it as comments, so an
- * approval never silently drops something you meant to say.
+ * Approves the PR's live head on GitHub as you, whether or not a review has run. When the latest
+ * review is finished and on that same commit, its findings not yet posted or dismissed go with it as
+ * comments, so an approval never silently drops something you meant to say. Otherwise (no review,
+ * one still running, or new commits since) it's a plain approval with no comments.
  */
-export async function approveGithubReview(userId: string, reviewId: string) {
-	const { row, ref, token, built, headMoved } = await prepareGithubReview(userId, reviewId);
-	if (headMoved) error(409, 'New commits landed since this review. Re-review before approving.');
-	if (row.approvedUrl) error(409, 'You already approved this commit.');
-	if (!APPROVABLE.includes(row.status)) error(409, 'Only a finished review can be approved.');
+export async function approveExternalPr(userId: string, itemId: string) {
+	const { connection, ref } = await ownItem(userId, itemId);
+	const token = await accessToken(connection);
+	const [[latest], pr] = await Promise.all([
+		db
+			.select()
+			.from(review)
+			.where(and(eq(review.userId, userId), eq(review.itemId, itemId)))
+			.orderBy(desc(review.createdAt))
+			.limit(1),
+		pullDetails(token, ref)
+	]);
+	const onHead = latest?.headSha === pr.headSha ? latest : null;
+	if (onHead?.approvedUrl) error(409, 'You already approved this commit.');
+	const built =
+		onHead && APPROVABLE.includes(onHead.status)
+			? buildGithubReview(
+					withUniqueIds(onHead.findings) as unknown as Finding[],
+					(await pullDiff(token, ref)).patch
+				)
+			: { body: '', comments: [], ids: [] as string[] };
 	const { url, author } = await postPullReview(token, ref, {
-		commitSha: row.headSha,
+		commitSha: pr.headSha,
 		event: 'APPROVE',
 		body: built.ids.length ? built.body : '',
 		comments: built.comments
 	});
-	const posted = new Set(built.ids);
-	await db
-		.update(review)
-		.set({
-			approvedUrl: url,
-			postedUrl: row.postedUrl ?? url,
-			postedBy: row.postedBy ?? author,
-			findings: row.findings.map((f) =>
-				posted.has(f.id as string) ? { ...f, outcome: 'posted' } : f
-			)
-		})
-		.where(eq(review.id, reviewId));
+	// Recorded on the review of this commit when there is one, so the card shows it as approved.
+	if (onHead) {
+		const posted = new Set(built.ids);
+		await db
+			.update(review)
+			.set({
+				approvedUrl: url,
+				postedUrl: onHead.postedUrl ?? url,
+				postedBy: onHead.postedBy ?? author,
+				findings: withUniqueIds(onHead.findings).map((f) =>
+					posted.has(f.id as string) ? { ...f, outcome: 'posted' } : f
+				)
+			})
+			.where(eq(review.id, onHead.id));
+	}
 	return { url };
 }
 

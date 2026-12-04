@@ -291,3 +291,105 @@ export async function updatePullBody(token: string, ref: PullRef, body: string) 
 	});
 	if (!res.ok) throw new Error(`GitHub ${res.status}: ${res.statusText}`);
 }
+
+/** One line comment on a pull request's diff, as GitHub shows it in a conversation. */
+export interface PullLineComment {
+	id: number;
+	/** The conversation's first comment. GitHub always points replies at it, never at another reply. */
+	replyTo: number | null;
+	author: string;
+	body: string;
+	path: string;
+	/** Where it sits on the current diff. Null once the code it was on has changed. */
+	line: number | null;
+	startLine: number | null;
+	side: 'LEFT' | 'RIGHT';
+	/** The line when it was written, for comments on older code. */
+	originalLine: number | null;
+	createdAt: string;
+	url: string;
+}
+
+/** Every line comment on the PR, oldest first, with the head they'd be anchored against. */
+export async function pullLineComments(
+	token: string,
+	ref: PullRef
+): Promise<{ headSha: string; comments: PullLineComment[] }> {
+	const pull = `${base(ref)}/pulls/${ref.number}`;
+	type Raw = {
+		id: number;
+		in_reply_to_id?: number;
+		user: { login: string } | null;
+		body: string | null;
+		path: string;
+		line: number | null;
+		start_line: number | null;
+		side?: 'LEFT' | 'RIGHT';
+		original_line: number | null;
+		created_at: string;
+		html_url: string;
+	};
+	const [pr, [raw]] = await Promise.all([
+		json<{ head: { sha: string } }>(token, pull),
+		list<Raw>(token, `${pull}/comments`)
+	]);
+	return {
+		headSha: pr.head.sha,
+		comments: raw.map((c) => ({
+			id: c.id,
+			replyTo: c.in_reply_to_id ?? null,
+			author: c.user?.login ?? 'unknown',
+			body: c.body ?? '',
+			path: c.path,
+			line: c.line,
+			startLine: c.start_line,
+			side: c.side ?? 'RIGHT',
+			originalLine: c.original_line,
+			createdAt: c.created_at,
+			url: c.html_url
+		}))
+	};
+}
+
+/** Posts one line comment straight away (not part of a pending review), as the connected user. */
+export async function postLineComment(
+	token: string,
+	ref: PullRef,
+	comment: {
+		commitSha: string;
+		path: string;
+		line: number;
+		side: 'LEFT' | 'RIGHT';
+		/** First line of a multi-line comment, on the same side. */
+		startLine?: number;
+		body: string;
+	}
+) {
+	const path = `${base(ref)}/pulls/${ref.number}/comments`;
+	const res = await request(token, path, {
+		method: 'POST',
+		body: JSON.stringify({
+			commit_id: comment.commitSha,
+			path: comment.path,
+			line: comment.line,
+			side: comment.side,
+			...(comment.startLine && comment.startLine < comment.line
+				? { start_line: comment.startLine, start_side: comment.side }
+				: {}),
+			body: comment.body
+		})
+	});
+	if (!res.ok) throw new Error(`GitHub ${res.status} on ${path}: ${await res.text()}`);
+}
+
+/** Replies to a line comment's conversation straight away, as the connected user. */
+export async function replyLineComment(
+	token: string,
+	ref: PullRef,
+	commentId: number,
+	body: string
+) {
+	const path = `${base(ref)}/pulls/${ref.number}/comments/${commentId}/replies`;
+	const res = await request(token, path, { method: 'POST', body: JSON.stringify({ body }) });
+	if (!res.ok) throw new Error(`GitHub ${res.status} on ${path}: ${await res.text()}`);
+}

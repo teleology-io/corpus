@@ -3,14 +3,16 @@ import type { RequestEvent, RequestHandler } from './$types';
 import { requireCtx } from '#lib/server/ctx.js';
 import { workbenchAllowed } from '#lib/server/wrx/access.js';
 import {
-	approveGithubReview,
+	approveExternalPr,
 	cancelExternalReview,
 	dismissFinding,
 	externalReviewDiff,
 	getReviewerSettings,
 	listExternalReviews,
+	postExternalLineComment,
 	postGithubReview,
 	previewGithubReview,
+	replyExternalLineComment,
 	saveReviewerSettings,
 	setCustomComment,
 	startExternalReview
@@ -31,6 +33,12 @@ export const POST: RequestHandler = async (event) => {
 	switch (body.action) {
 		case 'diff':
 			return json(await externalReviewDiff(userId, body.itemId));
+		case 'line-comment':
+			await postExternalLineComment(userId, body.itemId, body);
+			return json({});
+		case 'reply':
+			await replyExternalLineComment(userId, body.itemId, body.commentId, body.body);
+			return json({});
 		case 'start':
 			return json(await startExternalReview(userId, body.itemId));
 		case 'cancel':
@@ -47,7 +55,7 @@ export const POST: RequestHandler = async (event) => {
 		case 'post':
 			return json(await postGithubReview(userId, body.reviewId));
 		case 'approve':
-			return json(await approveGithubReview(userId, body.reviewId));
+			return json(await approveExternalPr(userId, body.itemId));
 		case 'settings':
 			return json(getReviewerSettings(userId));
 		case 'save-settings':

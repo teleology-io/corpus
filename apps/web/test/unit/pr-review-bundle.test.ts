@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PullDetails } from '@corpus/core/integrations';
 import {
 	buildBundle,
+	countImporters,
 	diffFileCount,
 	extractTarball,
 	renderPullMarkdown,
@@ -194,5 +195,41 @@ describe('diffFileCount', () => {
 		expect(diffFileCount('diff --git a/a b/a\n--- a/a\n+++ b/a\ndiff --git a/b b/b')).toBe(2);
 		expect(diffFileCount('--- a/a\n+++ b/a\n@@\n--- a/b\n+++ b/b')).toBe(2);
 		expect(diffFileCount('')).toBe(0);
+	});
+});
+
+describe('countImporters', () => {
+	const write = (rel: string, text: string) => {
+		const file = path.join(temp, rel);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	};
+
+	it('counts files importing each changed file across relative, alias, Python and Go imports', async () => {
+		write('src/lib/util.ts', 'export const x = 1;');
+		write('src/lib/index.ts', "export * from './util';");
+		write('src/a.ts', "import { x } from './lib/util';");
+		write('src/b.ts', "const u = require('./lib/util.ts');");
+		write('src/c.svelte', "<script>import { x } from '$lib/util';</script>");
+		write('src/d.ts', "import lodash from 'lodash';\nimport { y } from './lib';");
+		write('node_modules/pkg/e.js', "import { x } from '../../src/lib/util';");
+		write('app/core/models.py', 'x = 1');
+		write('app/views.py', 'from app.core.models import x\nfrom .core import models');
+		write('app/core/api.py', 'from .models import x');
+		write('pkg/store/store.go', 'package store');
+		write('cmd/main.go', 'import (\n\t"fmt"\n\t"github.com/acme/api/pkg/store"\n)');
+		const counts = await countImporters(temp, [
+			'src/lib/util.ts',
+			'src/lib/index.ts',
+			'app/core/models.py',
+			'pkg/store/store.go',
+			'src/new.ts'
+		]);
+		// index.ts, a, b and c; node_modules is skipped and util itself doesn't count.
+		expect(counts['src/lib/util.ts']).toBe(4);
+		expect(counts['src/lib/index.ts']).toBe(1);
+		expect(counts['app/core/models.py']).toBe(2);
+		expect(counts['pkg/store/store.go']).toBe(1);
+		expect(counts['src/new.ts']).toBe(0);
 	});
 });

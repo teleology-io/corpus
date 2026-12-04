@@ -289,6 +289,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (tab !== 'agents' || !chats.length) conversationFullscreen = false;
 		root.classList.toggle('conversation-fullscreen', conversationFullscreen);
 		if (tab !== 'files' || !w) filesFullscreen = false;
+		if (tab !== 'reviews') reviewFullscreen = null;
 		root.classList.toggle('files-fullscreen', filesFullscreen);
 		const old = $('#transcript');
 		const stick = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 24;
@@ -2100,38 +2101,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 	 * A unified diff as coloured lines. `marks` maps "path:line" (new side) to notes shown on that
 	 * line, so review findings can be found in the diff.
 	 */
-	function diffLines(text, marks = null) {
-		const rows = text.split('\n');
-		let file = null;
-		let next = 0;
-		const out = rows.slice(0, DIFF_LINE_LIMIT).map((line) => {
-			const kind = line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : '';
-			let mark = null;
-			if (marks) {
-				const target = /^\+\+\+ b\/(.+)$/.exec(line);
-				const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-				if (line.startsWith('diff --git ')) {
-					file = null;
-					next = 0;
-				} else if (target) file = target[1];
-				else if (hunk) next = Number(hunk[1]);
-				else if (
-					file &&
-					next &&
-					!line.startsWith('---') &&
-					(kind === 'added' || line.startsWith(' '))
-				)
-					mark = marks.get(`${file}:${next++}`) ?? null;
-			}
-			const cls = [kind, mark && 'finding'].filter(Boolean).join(' ');
-			return `<span class="${cls}"${mark ? ` title="${esc(mark.join('\n'))}"` : ''}>${esc(line)}</span>`;
-		});
-		if (rows.length > DIFF_LINE_LIMIT)
-			out.push(
-				`<span class="removed">… ${rows.length - DIFF_LINE_LIMIT} more lines not shown</span>`
-			);
-		return out.join('\n');
-	}
 	// Each row of a unified diff with its file and line numbers: `n` on the new side (added and
 	// unchanged lines), `o` on the old side (removed and unchanged). Header rows have neither.
 	const diffRowCache = new Map();
@@ -2311,6 +2280,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 	let reviewPreview = null;
 	// Cards start collapsed so the list stays scannable; these survive re-renders and polls.
 	const reviewOpen = new Set();
+	// Lines picked in a review diff for a GitHub comment: { itemId, path, anchor, start, end } as row
+	// indexes in that file's diff. reviewReply is the conversation being replied to: { itemId, commentId }.
+	let reviewPick = null;
+	let reviewReply = null;
+	let reviewPosting = false;
+	// The item whose review card fills the window, like a fullscreen conversation.
+	let reviewFullscreen = null;
 	const reviewTab = new Map();
 	// itemId -> { headSha, patch, partial } | { headSha, loading } | { headSha, error }
 	const reviewDiffs = new Map();
@@ -2327,6 +2303,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (tab === 'reviews') render();
 	}
 	function toggleReviewCard(itemId) {
+		// Collapsing a fullscreen card leaves fullscreen too.
+		if (reviewFullscreen === itemId) reviewFullscreen = null;
 		reviewOpen.has(itemId) ? reviewOpen.delete(itemId) : reviewOpen.add(itemId);
 		render();
 	}
@@ -2439,9 +2417,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 			}
 		);
 	}
-	function reviewPreviewPanel(reviewId) {
+	function reviewPreviewPanel(r) {
+		const reviewId = r.id;
 		if (reviewPreview?.reviewId !== reviewId) return '';
-		return `<section class="review-preview"><h4>Preview: this posts to GitHub as your account, comment-only</h4>${reviewPreview.headMoved ? '<p class="review-warning">New commits landed since this review. Re-review before posting.</p>' : ''}${reviewPreview.body ? `<pre>${esc(reviewPreview.body)}</pre>` : ''}${reviewPreview.comments.map((c) => `<code>${esc(c.path)}:${esc(c.line)}</code><pre>${esc(c.body)}</pre>`).join('')}<div class="actions"><button data-review-preview-close>Cancel</button>${reviewPreview.headMoved ? '' : `<button data-review-approve="${esc(reviewId)}">Approve with these comments</button><button class="primary" data-review-post="${esc(reviewId)}">Post to GitHub</button>`}</div></section>`;
+		return `<section class="review-preview"><h4>Preview: this posts to GitHub as your account, comment-only</h4>${reviewPreview.headMoved ? '<p class="review-warning">New commits landed since this review. Re-review before posting.</p>' : ''}${reviewPreview.body ? `<pre>${esc(reviewPreview.body)}</pre>` : ''}${reviewPreview.comments.map((c) => `<code>${esc(c.path)}:${esc(c.line)}</code><pre>${esc(c.body)}</pre>`).join('')}<div class="actions"><button data-review-preview-close>Cancel</button>${reviewPreview.headMoved ? '' : `<button data-review-approve="${esc(r.itemId)}">Approve with these comments</button><button class="primary" data-review-post="${esc(reviewId)}">Post to GitHub</button>`}</div></section>`;
 	}
 	const REVIEW_STAGES = [
 		['preparing', 'Get the code'],
@@ -2496,17 +2475,31 @@ export function mountWrx(root, { onSidebar } = {}) {
 		return `<div class="review-progress"><div class="review-progress-head"><ol>${steps}</ol><span>${esc(reviewDuration(p.elapsedSeconds))} ${stop}</span></div>${reviewers}</div>`;
 	}
 	const APPROVABLE = ['clean', 'findings', 'partial'];
-	function reviewApproveDialog(reviewId) {
-		const r = externalReviews?.find((x) => x.review?.id === reviewId)?.review;
-		if (!r) return;
-		const open = r.findings.filter(
-			(f) => !f.dropped && f.outcome !== 'dismissed' && f.outcome !== 'posted'
-		);
+	// PRs approved this session with no review on that commit to record it: item id → approved head.
+	const approvedHeads = new Map();
+	function reviewApproveDialog(itemId) {
+		const entry = externalReviews?.find((x) => x.id === itemId);
+		if (!entry) return;
+		const r = entry.review;
+		const live = entry.headSha ?? r?.headSha;
+		// Findings ride along only from a finished review of the commit being approved.
+		const withFindings = r && APPROVABLE.includes(r.status) && r.headSha === live;
+		const open = withFindings ? openFindings(r) : [];
 		const blockers = open.filter((f) => f.severity === 'blocker').length;
+		const why = !r
+			? 'No review has run, so nothing else goes with it.'
+			: r.status === 'running'
+				? 'The review is still running, so its findings don’t go with it.'
+				: !withFindings
+					? r.headSha !== live
+						? 'New commits landed since the review, so its findings don’t go with it.'
+						: 'The review didn’t finish, so nothing else goes with it.'
+					: '';
 		modal(
 			'Approve on GitHub?',
 			[
-				'Posts an approving review as your account.',
+				'Posts an approving review of the latest commit as your account.',
+				why,
 				open.length ? `${esc(plural(open.length, 'open finding'))} go with it as comments.` : '',
 				blockers ? `<b>${esc(plural(blockers, 'blocker'))} still open.</b>` : ''
 			]
@@ -2515,8 +2508,9 @@ export function mountWrx(root, { onSidebar } = {}) {
 			'',
 			'Approve',
 			async () => {
-				await api('external-reviews', { action: 'approve', reviewId });
+				await api('external-reviews', { action: 'approve', itemId });
 				reviewPreview = null;
+				if (live) approvedHeads.set(itemId, live);
 				await loadExternalReviews();
 				toast('Approved on GitHub');
 			}
@@ -2525,26 +2519,30 @@ export function mountWrx(root, { onSidebar } = {}) {
 	const openFindings = (r) =>
 		r.findings.filter((f) => !f.dropped && f.outcome !== 'dismissed' && f.outcome !== 'posted');
 	/** Approve, post and where it went: the same whichever tab is showing. */
-	function reviewFooter(r, headMoved) {
-		if (r.status === 'running') return '';
-		const open = openFindings(r);
-		const canPost = !r.postedUrl && !headMoved && open.length > 0;
-		const canApprove = !r.approvedUrl && !headMoved && APPROVABLE.includes(r.status);
+	function reviewFooter(itemId, liveHead, r, headMoved) {
+		const done = r && r.status !== 'running';
+		const canPost = done && !r.postedUrl && !headMoved && openFindings(r).length > 0;
+		// Approving works at any point; it's hidden only once this commit is approved.
+		const approved =
+			(r?.approvedUrl && !headMoved) || (liveHead && approvedHeads.get(itemId) === liveHead);
 		const links = [
-			r.approvedUrl &&
+			r?.approvedUrl &&
+				!headMoved &&
 				`<a href="${esc(r.approvedUrl)}" target="_blank" rel="noreferrer">Approved on GitHub</a>`,
-			r.postedUrl &&
+			done &&
+				r.postedUrl &&
 				r.postedUrl !== r.approvedUrl &&
 				`<a href="${esc(r.postedUrl)}" target="_blank" rel="noreferrer">Posted to GitHub</a>`,
 			canPost &&
 				`<button class="text-button" data-review-preview="${esc(r.id)}">Preview and post</button>`,
-			r.approval != null &&
+			done &&
+				r.approval != null &&
 				`<span class="review-approval ${r.approval >= 7 ? 'yay' : r.approval >= 4 ? 'maybe' : 'nay'}" title="How strongly the reviewers would approve this commit, averaged">${esc(r.approval)}/10 to approve</span>`,
-			canApprove && `<button data-review-approve="${esc(r.id)}">Approve</button>`
+			!approved && `<button data-review-approve="${esc(itemId)}">Approve</button>`
 		]
 			.filter(Boolean)
 			.join('');
-		return `<footer class="review-footer">${reviewPreviewPanel(r.id)}<div class="review-meta"><span>${esc(r.headSha.slice(0, 10))} · $${Number(r.costUsd).toFixed(2)}</span><div class="review-meta-actions">${links}</div></div></footer>`;
+		return `<footer class="review-footer">${done ? reviewPreviewPanel(r) : ''}<div class="review-meta"><span>${done ? `${esc(r.headSha.slice(0, 10))} · $${Number(r.costUsd).toFixed(2)}` : ''}</span><div class="review-meta-actions">${links}</div></div></footer>`;
 	}
 	const STEP_NAMES = {
 		preparing: 'setup',
@@ -2639,15 +2637,154 @@ export function mountWrx(root, { onSidebar } = {}) {
 			else if (line.startsWith('+') && !line.startsWith('+++ ')) cur.added++;
 			else if (line.startsWith('-') && !line.startsWith('--- ')) cur.removed++;
 		}
-		diffFileCache.set(d, { list, html: new Map() });
+		diffFileCache.set(d, { list });
 		return list;
 	}
-	function diffFileHtml(d, f, marks) {
-		const cache = diffFileCache.get(d).html;
-		const own = [...marks].filter(([k]) => k.startsWith(`${f.path}:`));
-		const key = `${f.path}\u0000${JSON.stringify(own)}`;
-		if (!cache.has(key)) cache.set(key, diffLines(f.lines.join('\n'), new Map(own)));
-		return cache.get(key);
+	// GitHub line comments grouped into conversations, per file: anchored by `SIDE:line` on the
+	// current diff, or outdated when the code they were on has changed since.
+	const threadCache = new WeakMap();
+	function reviewThreads(d) {
+		if (threadCache.has(d)) return threadCache.get(d);
+		const byFile = new Map();
+		const replies = new Map();
+		for (const c of d.comments ?? [])
+			if (c.replyTo) replies.set(c.replyTo, [...(replies.get(c.replyTo) ?? []), c]);
+		for (const c of d.comments ?? []) {
+			if (c.replyTo) continue;
+			if (!byFile.has(c.path)) byFile.set(c.path, { anchored: new Map(), outdated: [], count: 0 });
+			const file = byFile.get(c.path);
+			const thread = [c, ...(replies.get(c.id) ?? [])];
+			file.count++;
+			if (c.line == null) file.outdated.push(thread);
+			else {
+				const key = `${c.side}:${c.line}`;
+				file.anchored.set(key, [...(file.anchored.get(key) ?? []), thread]);
+			}
+		}
+		threadCache.set(d, byFile);
+		return byFile;
+	}
+	function reviewThreadHtml(itemId, thread, where = '') {
+		const root = thread[0];
+		const replying = reviewReply?.itemId === itemId && reviewReply.commentId === root.id;
+		const comments = thread
+			.map(
+				(c) =>
+					`<div class="diff-comment"><header><b>${esc(c.author)}</b><small>${esc(new Date(c.createdAt).toLocaleString())}</small><a href="${esc(c.url)}" target="_blank" rel="noreferrer">GitHub</a></header><div class="md">${md(c.body)}</div></div>`
+			)
+			.join('');
+		const reply = replying
+			? `<div class="file-comment review-line-comment"><textarea id="review-reply-text" rows="3" placeholder="Reply on GitHub" aria-label="Reply"></textarea><div class="file-comment-actions"><small>Posts to GitHub as you · ⌘Enter</small><button type="button" class="text-button" data-action="review-comment-cancel">Cancel</button><button type="button" class="primary" data-action="review-reply-post" ${reviewPosting ? 'disabled' : ''}>Reply</button></div></div>`
+			: `<div class="diff-thread-actions"><button type="button" class="text-button" data-review-reply="${root.id}" data-item="${esc(itemId)}">Reply</button></div>`;
+		return `<div class="diff-thread">${where ? `<p class="diff-thread-where">${esc(where)}</p>` : ''}${comments}${reply}</div>`;
+	}
+	// One file of a review's diff: clickable line numbers, GitHub conversations under their lines,
+	// findings under theirs, and the comment box under the picked lines.
+	function reviewFileHtml(itemId, d, f, marks) {
+		const text = f.lines.join('\n');
+		const rows = diffRows(text);
+		const lines = text.split('\n');
+		const threads = reviewThreads(d).get(f.path);
+		const pick = reviewPick?.itemId === itemId && reviewPick.path === f.path ? reviewPick : null;
+		const target = pick && reviewPickTarget(pick, rows);
+		const box = target
+			? `<div class="file-comment review-line-comment"><div class="file-comment-head"><b>Comment on ${esc(`${target.side === 'LEFT' ? 'removed ' : ''}${target.line > target.startLine ? `lines ${target.startLine}–${target.line}` : `line ${target.line}`}`)}</b><small>Shift-click a line number to select a range</small></div><textarea id="review-comment-text" rows="3" placeholder="Leave a comment" aria-label="Comment"></textarea><div class="file-comment-actions"><small>Posts to GitHub as you · ⌘Enter</small><button type="button" class="text-button" data-action="review-comment-cancel">Cancel</button><button type="button" class="primary" data-action="review-comment-post" ${reviewPosting ? 'disabled' : ''}>Comment</button></div></div>`
+			: '';
+		const out = rows.map((r, i) => {
+			const line = lines[i];
+			const kind = !r.file
+				? 'meta'
+				: line.startsWith('+')
+					? 'added'
+					: line.startsWith('-')
+						? 'removed'
+						: '';
+			const found = r.n ? marks.get(`${f.path}:${r.n}`) : null;
+			const sel = pick && i >= pick.start && i <= pick.end && r.file ? ' sel' : '';
+			const gutter = r.file
+				? `<i class="ln" data-rl-pick="${i}" data-path="${esc(f.path)}" data-item="${esc(itemId)}" title="Comment on this line">${r.n ?? r.o}</i>`
+				: '<i class="ln"></i>';
+			const here = [
+				...(r.n ? (threads?.anchored.get(`RIGHT:${r.n}`) ?? []) : []),
+				...(r.o ? (threads?.anchored.get(`LEFT:${r.o}`) ?? []) : [])
+			];
+			const notes = [
+				found
+					? `<div class="diff-finding">${found.map((t) => `<p>${esc(t)}</p>`).join('')}</div>`
+					: '',
+				...here.map((t) => reviewThreadHtml(itemId, t)),
+				pick && i === pick.end ? box : ''
+			].join('');
+			return `<span class="${kind}${sel}${found ? ' finding' : ''}">${gutter}${esc(line) || ' '}</span>${notes}`;
+		});
+		if (lines.length > DIFF_LINE_LIMIT)
+			out.push(
+				`<span class="removed"><i class="ln"></i>… ${lines.length - DIFF_LINE_LIMIT} more lines not shown</span>`
+			);
+		const outdated = (threads?.outdated ?? [])
+			.map((t) =>
+				reviewThreadHtml(
+					itemId,
+					t,
+					`On older code${t[0].originalLine ? `, line ${t[0].originalLine}` : ''}`
+				)
+			)
+			.join('');
+		return `${outdated}${out.join('')}`;
+	}
+	// The picked lines as GitHub wants them: new-side numbers when any are picked, else the removed ones.
+	function reviewPickTarget(pick, rows) {
+		const picked = rows.slice(pick.start, pick.end + 1).filter((r) => r.file);
+		const news = picked.map((r) => r.n).filter(Boolean);
+		const nums = news.length ? news : picked.map((r) => r.o).filter(Boolean);
+		if (!nums.length) return null;
+		return {
+			side: news.length ? 'RIGHT' : 'LEFT',
+			startLine: Math.min(...nums),
+			line: Math.max(...nums)
+		};
+	}
+	// Posts the picked lines' comment or the open reply, then refetches the conversations.
+	async function reviewSendComment(reply) {
+		const at = reply ? reviewReply : reviewPick;
+		const box = $(reply ? '#review-reply-text' : '#review-comment-text');
+		const text = box?.value.trim();
+		if (!at || reviewPosting) return;
+		if (!text) return toast('Write a comment first');
+		const d = reviewDiffs.get(at.itemId);
+		let body;
+		if (reply) body = { action: 'reply', itemId: at.itemId, commentId: at.commentId, body: text };
+		else {
+			const f = d && diffFiles(d).find((x) => x.path === at.path);
+			const t = f && reviewPickTarget(at, diffRows(f.lines.join('\n')));
+			if (!t) return;
+			body = {
+				action: 'line-comment',
+				itemId: at.itemId,
+				path: at.path,
+				commitSha: d.commitSha,
+				body: text,
+				...t
+			};
+		}
+		reviewPosting = true;
+		render();
+		try {
+			await api('external-reviews', body);
+			reviewPick = null;
+			reviewReply = null;
+			const fresh = await api('external-reviews', { action: 'diff', itemId: at.itemId });
+			reviewDiffs.set(at.itemId, { ...fresh, headSha: d.headSha });
+			toast(reply ? 'Reply posted to GitHub' : 'Comment posted to GitHub');
+		} catch (e) {
+			toast(e.message, 'error');
+		} finally {
+			reviewPosting = false;
+			render();
+		}
+		// A failed post keeps the box; put the text back if the re-render emptied it.
+		const again = $(reply ? '#review-reply-text' : '#review-comment-text');
+		if (again && !again.value) again.value = text;
 	}
 	function reviewDiffView(itemId, r) {
 		const d = reviewDiffs.get(itemId);
@@ -2662,24 +2799,46 @@ export function mountWrx(root, { onSidebar } = {}) {
 					marks.set(key, [...(marks.get(key) ?? []), `${f.severity}: ${f.title}`]);
 				}
 		if (!d.patch) return '<p class="review-note">No changes.</p>';
+		const importers = r?.stats?.importers;
+		const threads = reviewThreads(d);
+		// Riskiest first once the review has counted importers; GitHub's order until then.
+		const files = diffFiles(d)
+			.map((f) => {
+				// Rough blast radius: how many files import this one, counted during the review run.
+				const n = importers?.[f.path];
+				const churn = f.added + f.removed;
+				const level = n >= 10 ? 'high' : n >= 3 || churn >= 200 ? 'medium' : 'low';
+				return { f, risk: n == null ? null : { n, level } };
+			})
+			.sort((a, b) =>
+				a.risk && b.risk
+					? b.risk.n - a.risk.n || b.f.added + b.f.removed - (a.f.added + a.f.removed)
+					: 0
+			);
+		const marked = (f) => [...marks.keys()].filter((k) => k.startsWith(`${f.path}:`)).length;
 		// One collapsible block per file, rendered only while open: a large PR stays a short list,
 		// and the 5-second poll during a run doesn't rebuild thousands of diff lines.
-		const files = diffFiles(d);
-		const marked = (f) => [...marks.keys()].filter((k) => k.startsWith(`${f.path}:`)).length;
 		const list = files
-			.map((f, i) => {
+			.map(({ f, risk }, i) => {
 				const key = `rdiff:${itemId}:${d.headSha}:${f.path}`;
-				// Files with findings start open once; after that the user's choice sticks.
+				const n = marked(f);
+				const talk = threads.get(f.path)?.count ?? 0;
+				// Files with findings or conversations start open once; after that the user's choice sticks.
 				if (!reviewDiffSeen.has(key)) {
 					reviewDiffSeen.add(key);
-					if (marked(f) && i < 20) openKeys.add(key);
+					if ((n || talk) && i < 20) openKeys.add(key);
 				}
 				const open = openKeys.has(key);
-				const n = marked(f);
-				return `<details class="review-diff-file" data-open="${esc(key)}" ${open ? 'open' : ''}><summary><code>${esc(f.path)}</code><span class="diff-stat"><span class="added">+${f.added}</span> <span class="removed">−${f.removed}</span></span>${n ? `<span class="badge amber">${n} finding${n === 1 ? '' : 's'}</span>` : ''}</summary>${open ? `<pre class="diff code-block review-diff">${diffFileHtml(d, f, marks)}</pre>` : ''}</details>`;
+				const pill = risk
+					? `<span class="risk-pill ${risk.level}" title="${esc(`${plural(risk.n, 'file')} in the repository import this one, so a mistake here reaches further. Counted from import lines, so treat it as a rough guide.`)}">${risk.level === 'high' ? 'High' : risk.level === 'medium' ? 'Medium' : 'Low'} risk · ${risk.n} importer${risk.n === 1 ? '' : 's'}</span>`
+					: '';
+				return `<details class="review-diff-file" data-open="${esc(key)}" ${open ? 'open' : ''}><summary><code>${esc(f.path)}</code>${pill}<span class="diff-stat"><span class="added">+${f.added}</span> <span class="removed">−${f.removed}</span></span>${n ? `<span class="badge amber">${n} finding${n === 1 ? '' : 's'}</span>` : ''}${talk ? `<span class="badge">${plural(talk, 'comment')}</span>` : ''}</summary>${open ? `<pre class="diff code-block review-diff diff-pick">${reviewFileHtml(itemId, d, f, marks)}</pre>` : ''}</details>`;
 			})
 			.join('');
-		return `${d.partial ? '<p class="review-warning">GitHub only gave per-file patches, so parts of this diff may be cut.</p>' : ''}<p class="review-note">${plural(files.length, 'file')} changed.${marks.size ? ' Lines with findings are marked. Hover one to see it.' : ''}</p>${list}`;
+		const sorted = files.some((x) => x.risk)
+			? ' Riskiest files first, by how many files import them.'
+			: '';
+		return `${d.partial ? '<p class="review-warning">GitHub only gave per-file patches, so parts of this diff may be cut.</p>' : ''}<p class="review-note">${plural(files.length, 'file')} changed.${sorted} Click a line number to comment; it posts to GitHub as you right away.</p>${list}`;
 	}
 	function reviewsView() {
 		if (externalReviews === null) {
@@ -2708,7 +2867,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 					r?.status === 'running'
 						? `<button data-review-cancel="${esc(r.id)}">Stop</button>`
 						: `<button ${full ? 'disabled title="3 reviews are running. Start another when one finishes."' : ''} ${headMoved ? 'class="primary"' : ''} data-review-start="${esc(itemId)}">${r ? 'Re-review' : 'Review'}</button>`;
-				const expanded = reviewOpen.has(itemId);
+				const maxed = reviewFullscreen === itemId;
+				const expanded = reviewOpen.has(itemId) || maxed;
 				const current = reviewTab.get(itemId) ?? 'reviews';
 				if (expanded && current === 'changes') {
 					const want = headSha ?? r?.headSha ?? '';
@@ -2732,9 +2892,9 @@ export function mountWrx(root, { onSidebar } = {}) {
 							? reviewBody(r, headMoved)
 							: '<p class="review-note">Not reviewed yet. Hit Review to start one.</p>';
 				const body = expanded
-					? `<div class="review-card-body"><div class="tabs review-tabs">${tabs}</div><div class="review-tab-content">${content}</div>${r ? reviewFooter(r, headMoved) : ''}</div>`
+					? `<div class="review-card-body"><div class="tabs review-tabs">${tabs}</div><div class="review-tab-content">${content}</div>${reviewFooter(itemId, headSha, r, headMoved)}</div>`
 					: '';
-				return `<section class="panel review-card ${expanded ? 'open' : ''}"><div class="review-card-head" data-review-head="${esc(itemId)}" tabindex="0" aria-expanded="${expanded}"><div><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(title)}</a><small>${esc(subtitle || '')}${author ? ` · ${esc(author)}` : ''}${requestCleared ? ' · review request cleared' : ''}</small></div><div class="review-card-actions">${badge(label, color)}${start}</div></div>${body}</section>`;
+				return `<section class="panel review-card ${expanded ? 'open' : ''}${maxed ? ' fullscreen' : ''}"><div class="review-card-head" data-review-head="${esc(itemId)}" tabindex="0" aria-expanded="${expanded}"><div><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(title)}</a><small>${esc(subtitle || '')}${author ? ` · ${esc(author)}` : ''}${requestCleared ? ' · review request cleared' : ''}</small></div><div class="review-card-actions">${badge(label, color)}${start}<button class="square" data-review-fullscreen="${esc(itemId)}" aria-label="${maxed ? 'Minimize review' : 'Expand review to full screen'}" aria-pressed="${maxed}" title="${maxed ? 'Return to normal view' : 'Full screen'}">${icon(maxed ? 'minimize' : 'expand')}</button></div></div>${body}</section>`;
 			})
 			.join('');
 		return `<div class="section-title"><div><h2>External reviews</h2><p>A first pass on other people's pull requests, private until you post it. It doesn't replace your review.</p></div><button data-action="review-settings">Reviewers</button></div>${externalReviewsError ? `<p class="review-warning">${esc(externalReviewsError)}</p>` : ''}${cards || `<div class="empty">${icon('branch')}<h3>Nothing waiting on you.</h3><p>Open pull requests that request your review appear here. Connect GitHub under Integrations if you haven't.</p></div>`}`;
@@ -3514,6 +3674,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (leaveEdit()) render();
 		},
 		'comment-add': () => addComment(),
+		'review-comment-post': () => reviewSendComment(false),
+		'review-reply-post': () => reviewSendComment(true),
+		'review-comment-cancel': () => {
+			reviewPick = null;
+			reviewReply = null;
+			render();
+		},
 		'comment-cancel': () => {
 			clearComments();
 			render();
@@ -3840,6 +4007,24 @@ export function mountWrx(root, { onSidebar } = {}) {
 			render();
 		}
 	});
+	// ⌘Enter posts a review line comment or reply; Escape drops it, then leaves a fullscreen review.
+	on(root, 'keydown', (event) => {
+		const box = ['review-comment-text', 'review-reply-text'].includes(event.target.id);
+		if (box && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+			event.preventDefault();
+			reviewSendComment(event.target.id === 'review-reply-text');
+		} else if (
+			event.key === 'Escape' &&
+			(box || (reviewFullscreen && !event.target.closest('input, textarea, select, dialog')))
+		) {
+			event.preventDefault();
+			if (box) {
+				reviewPick = null;
+				reviewReply = null;
+			} else reviewFullscreen = null;
+			render();
+		}
+	});
 	// Keyboard twin of clicking a review card's header, which has no toggle button of its own.
 	on(root, 'keydown', (event) => {
 		const head = event.target.closest?.('[data-review-head]');
@@ -3855,6 +4040,19 @@ export function mountWrx(root, { onSidebar } = {}) {
 			return toggleReviewCard(head.dataset.reviewHead);
 		const ln = event.target.closest('[data-ln-pick]');
 		if (ln) return pickLine(Number(ln.dataset.lnPick), event.shiftKey);
+		const rl = event.target.closest('[data-rl-pick]');
+		if (rl) {
+			const { item, path } = rl.dataset;
+			const same = reviewPick?.itemId === item && reviewPick.path === path;
+			reviewPick = {
+				itemId: item,
+				path,
+				...pickRange(same ? reviewPick : null, Number(rl.dataset.rlPick), event.shiftKey)
+			};
+			reviewReply = null;
+			render();
+			return $('#review-comment-text')?.focus();
+		}
 		const row = event.target.closest('[data-dl-pick]');
 		if (row) return pickChangeRow(Number(row.dataset.dlPick), event.shiftKey);
 		// The task step menu closes on any click outside it.
@@ -3961,6 +4159,22 @@ export function mountWrx(root, { onSidebar } = {}) {
 				render();
 			}
 			if (target.dataset.reviewApprove) reviewApproveDialog(target.dataset.reviewApprove);
+			if (target.dataset.reviewReply) {
+				reviewReply = {
+					itemId: target.dataset.item,
+					commentId: Number(target.dataset.reviewReply)
+				};
+				reviewPick = null;
+				render();
+				$('#review-reply-text')?.focus();
+			}
+			if (target.dataset.reviewFullscreen) {
+				const id = target.dataset.reviewFullscreen;
+				reviewFullscreen = reviewFullscreen === id ? null : id;
+				if (reviewFullscreen) reviewOpen.add(id);
+				render();
+				$(`[data-review-fullscreen="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+			}
 			if (target.dataset.reviewTab) {
 				reviewTab.set(target.dataset.item, target.dataset.reviewTab);
 				render();

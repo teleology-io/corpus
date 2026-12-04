@@ -178,3 +178,129 @@ export function diffFileCount(patch: string) {
 export function removeTree(dir: string) {
 	fs.rmSync(path.join(dir, 'tree'), { recursive: true, force: true });
 }
+
+// Import-ish lines in most languages: JS/TS `from '…'`, `import '…'`, `require('…')`, C `#include "…"`,
+// Python `from a.b import` / `import a.b`, and Go's quoted package paths inside an import block.
+const IMPORT_PATTERN = [
+	`(from|import|require|include)[[:space:]]*\\(?[[:space:]]*['"<][^'"<>]+['">]`,
+	`^[[:space:]]*(from|import)[[:space:]]+\\.*[[:alnum:]_.]+`,
+	`^[[:space:]]*[[:alnum:]_.]*[[:space:]]*"[[:alnum:].-]+\\.[[:alpha:]]+/[^"]+"`
+].join('|');
+const IMPORTERS_TIMEOUT_MS = 60_000;
+const SKIP_DIRS = [
+	'node_modules',
+	'.git',
+	'vendor',
+	'dist',
+	'build',
+	'.next',
+	'target',
+	'__pycache__'
+];
+const stripExt = (p: string) => p.replace(/\.[^./]+$/, '');
+
+/**
+ * How many files in the tree import each changed file: a rough blast radius, not a resolver. Relative
+ * imports are resolved against the importing file; package and alias paths (`$lib/x`, `@/x`, Go module
+ * paths, Python dotted modules) match when they end with the changed file's path. Bare one-segment
+ * names are skipped because they're usually third-party packages. Runs grep as a child process so a
+ * big tree doesn't block the server.
+ */
+export function countImporters(
+	tree: string,
+	changed: string[],
+	signal?: AbortSignal
+): Promise<Record<string, number>> {
+	// Every path suffix of each changed file, extension dropped: "src/lib/foo" is reachable as
+	// "src/lib/foo", "lib/foo" and "foo". Index files and Go packages answer to their directory too.
+	const bySuffix = new Map<string, Set<string>>();
+	// Whole keys only, for imports longer than the path: Go's `github.com/acme/api/pkg/store`.
+	const byKey = new Map<string, Set<string>>();
+	for (const file of changed) {
+		const stem = stripExt(file);
+		const dir = path.posix.dirname(file);
+		const keys = [stem];
+		if (/^(index|__init__|mod)$/.test(path.posix.basename(stem)) || file.endsWith('.go'))
+			keys.push(dir);
+		for (const key of keys) {
+			if (!byKey.has(key)) byKey.set(key, new Set());
+			byKey.get(key)!.add(file);
+			const parts = key.split('/');
+			for (let i = 0; i < parts.length; i++) {
+				const suffix = parts.slice(i).join('/');
+				if (!suffix || suffix === '.') continue;
+				if (!bySuffix.has(suffix)) bySuffix.set(suffix, new Set());
+				bySuffix.get(suffix)!.add(file);
+			}
+		}
+	}
+	const importers = new Map<string, Set<string>>(changed.map((f) => [f, new Set()]));
+	const record = (from: string, raw: string) => {
+		const quoted = /['"<]([^'"<>]+)['">]/.exec(raw)?.[1];
+		let spec: string;
+		let relative: boolean;
+		if (quoted) {
+			spec = quoted;
+			relative = spec.startsWith('./') || spec.startsWith('../');
+		} else {
+			// Python: leading dots climb packages from the importing file's own package.
+			const dotted = /(?:from|import)\s+(\.*)([\w.]*)/.exec(raw);
+			if (!dotted) return;
+			const [, dots, name] = dotted;
+			relative = dots.length > 0;
+			spec = relative
+				? `${dots.length === 1 ? '.' : '../'.repeat(dots.length - 1).slice(0, -1)}/${name.replaceAll('.', '/')}`
+				: name.replaceAll('.', '/');
+		}
+		let key: string;
+		if (relative)
+			key = stripExt(path.posix.normalize(path.posix.join(path.posix.dirname(from), spec)));
+		else {
+			// Aliases like `$lib/`, `#lib/`, `@/` and `~/` lose their marker; `@scope/pkg` keeps its name.
+			const parts = stripExt(spec).split('/');
+			parts[0] = parts[0].replace(/^[$#~@]+/, '');
+			if (!parts[0]) parts.shift();
+			if (parts.length < 2) return;
+			key = parts.join('/');
+		}
+		key = key.replace(/\/$/, '');
+		const hits = new Set(bySuffix.get(key));
+		if (!relative) {
+			const parts = key.split('/');
+			for (let i = 1; i < parts.length - 1; i++)
+				for (const file of byKey.get(parts.slice(i).join('/')) ?? []) hits.add(file);
+		}
+		for (const file of hits) if (file !== from) importers.get(file)!.add(from);
+	};
+	return new Promise((resolve, reject) => {
+		const grep = spawn(
+			'grep',
+			['-rIEoH', ...SKIP_DIRS.map((d) => `--exclude-dir=${d}`), '-e', IMPORT_PATTERN, '.'],
+			{ cwd: tree, stdio: ['ignore', 'pipe', 'ignore'] }
+		);
+		const stop = () => grep.kill('SIGKILL');
+		const timer = setTimeout(stop, IMPORTERS_TIMEOUT_MS);
+		signal?.addEventListener('abort', stop, { once: true });
+		let rest = '';
+		const take = (line: string) => {
+			const colon = line.indexOf(':');
+			if (colon > 2) record(line.slice(2, colon), line.slice(colon + 1));
+		};
+		grep.stdout.setEncoding('utf8');
+		grep.stdout.on('data', (chunk: string) => {
+			const lines = (rest + chunk).split('\n');
+			rest = lines.pop() ?? '';
+			for (const line of lines) take(line);
+		});
+		grep.on('error', reject);
+		grep.on('close', (code, sig) => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', stop);
+			// 1 is grep's "no matches"; a kill means timeout or Stop, where a partial count would mislead.
+			if (sig || (code !== 0 && code !== 1))
+				return reject(new Error(`grep ended with ${sig ?? code}`));
+			if (rest) take(rest);
+			resolve(Object.fromEntries([...importers].map(([f, s]) => [f, s.size])));
+		});
+	});
+}

@@ -156,6 +156,8 @@ export const prReview = pgTable(
 			/** False when the repository was too large, so reviewers had the diff alone. */
 			hasTree: boolean;
 			timings: { stage: string; seconds: number }[];
+			/** Changed file -> how many files in the tree import it. Missing when the tree wasn't available. */
+			importers?: Record<string, number>;
 		}>(),
 		/** Findings from the previous review of this PR and whether this review found them fixed. */
 		previous: jsonb('previous')

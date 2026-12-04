@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	commentableLines,
 	parsePullRef,
+	postLineComment,
 	postPullReview,
 	pullDetails,
-	pullDiff
+	pullDiff,
+	pullLineComments,
+	replyLineComment
 } from '@corpus/core/integrations';
 
 const ref = { owner: 'acme', repo: 'api', number: 7 };
@@ -128,5 +131,106 @@ describe('commentableLines', () => {
 		const lines = commentableLines(patch);
 		expect([...lines.get('x.ts')!]).toEqual([20, 21, 22]);
 		expect(lines.has('y.ts')).toBe(false);
+	});
+});
+
+describe('line comments', () => {
+	it('reads conversations with the live head, marking outdated ones by a null line', async () => {
+		route((url) => {
+			if (url.endsWith('/pulls/7')) return ok(pull());
+			return ok([
+				{
+					id: 1,
+					user: { login: 'dana' },
+					body: 'why?',
+					path: 'a.ts',
+					line: 4,
+					start_line: null,
+					side: 'RIGHT',
+					original_line: 4,
+					created_at: '2026-12-01T00:00:00Z',
+					html_url: 'u1'
+				},
+				{
+					id: 2,
+					in_reply_to_id: 1,
+					user: null,
+					body: 'because',
+					path: 'a.ts',
+					line: null,
+					start_line: null,
+					original_line: 9,
+					created_at: '2026-12-02T00:00:00Z',
+					html_url: 'u2'
+				}
+			]);
+		});
+		const { headSha, comments } = await pullLineComments('t', ref);
+		expect(headSha).toBe('head1');
+		expect(comments[0]).toMatchObject({
+			id: 1,
+			replyTo: null,
+			author: 'dana',
+			line: 4,
+			side: 'RIGHT'
+		});
+		expect(comments[1]).toMatchObject({
+			id: 2,
+			replyTo: 1,
+			author: 'unknown',
+			line: null,
+			side: 'RIGHT',
+			originalLine: 9
+		});
+	});
+
+	it('posts a single comment straight away, with a start line only for real ranges', async () => {
+		const sent: { url: string; body: Record<string, unknown> }[] = [];
+		route((url, init) => {
+			sent.push({ url, body: JSON.parse(String(init.body)) });
+			return ok({});
+		});
+		await postLineComment('t', ref, {
+			commitSha: 'abc1234',
+			path: 'a.ts',
+			line: 5,
+			side: 'LEFT',
+			body: 'x'
+		});
+		await postLineComment('t', ref, {
+			commitSha: 'abc1234',
+			path: 'a.ts',
+			line: 8,
+			startLine: 5,
+			side: 'RIGHT',
+			body: 'y'
+		});
+		await replyLineComment('t', ref, 42, 'z');
+		expect(sent[0].url).toMatch(/\/pulls\/7\/comments$/);
+		expect(sent[0].body).toEqual({
+			commit_id: 'abc1234',
+			path: 'a.ts',
+			line: 5,
+			side: 'LEFT',
+			body: 'x'
+		});
+		expect(sent[1].body).toMatchObject({ line: 8, start_line: 5, start_side: 'RIGHT' });
+		expect(sent[2]).toEqual({
+			url: expect.stringMatching(/\/pulls\/7\/comments\/42\/replies$/),
+			body: { body: 'z' }
+		});
+	});
+
+	it('surfaces GitHub refusing a line outside the diff', async () => {
+		route(() => new Response('{"message":"line must be part of the diff"}', { status: 422 }));
+		await expect(
+			postLineComment('t', ref, {
+				commitSha: 'abc1234',
+				path: 'a.ts',
+				line: 500,
+				side: 'RIGHT',
+				body: 'x'
+			})
+		).rejects.toThrow(/422.*part of the diff/);
 	});
 });

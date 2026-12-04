@@ -4740,3 +4740,133 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 .wrx dialog:has(#setting-rules) textarea + .actions {
 	margin-top: 14px;
 }
+
+/* A single review card can fill the window, like a fullscreen conversation. */
+.wrx .review-card.fullscreen {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	margin: 0;
+	border-radius: 0;
+	overflow-y: auto;
+	background: var(--background);
+}
+.wrx .review-card.fullscreen .review-card-head {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--background);
+	border-bottom: 1px solid var(--border);
+}
+.wrx .review-card.fullscreen .review-diff {
+	max-height: none;
+}
+body:has(.wrx .review-card.fullscreen) .recording-bar {
+	position: fixed;
+	inset: 0 0 auto;
+	z-index: 60;
+}
+body:has(.recording-bar) .wrx .review-card.fullscreen {
+	top: 2.75rem;
+}
+
+/* Review diff: line numbers to comment on, GitHub conversations and findings under their lines. */
+.wrx .review-diff.diff-pick {
+	padding-left: 0;
+}
+.wrx .review-diff .diff-finding,
+.wrx .review-diff .diff-thread,
+.wrx .review-diff .review-line-comment {
+	margin: 6px 16px 8px 64px;
+	white-space: normal;
+	font-family: var(--font-sans, inherit);
+	font-size: 13px;
+}
+.wrx .review-diff .diff-finding {
+	padding: 6px 10px;
+	border-left: 3px solid var(--warning);
+	background: color-mix(in srgb, var(--warning) 8%, transparent);
+	color: var(--foreground);
+	border-radius: 0 5px 5px 0;
+}
+.wrx .review-diff .diff-finding p {
+	margin: 0;
+}
+.wrx .review-diff .diff-thread {
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg-raised);
+	overflow: hidden;
+}
+.wrx .review-diff .diff-thread-where {
+	margin: 0;
+	padding: 6px 12px;
+	color: var(--muted);
+	font-size: 12px;
+	border-bottom: 1px solid var(--border);
+}
+.wrx .review-diff .diff-comment {
+	padding: 8px 12px;
+}
+.wrx .review-diff .diff-comment + .diff-comment {
+	border-top: 1px solid var(--border);
+}
+.wrx .review-diff .diff-comment header {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin-bottom: 4px;
+}
+.wrx .review-diff .diff-comment header small {
+	color: var(--muted);
+	font-size: 11px;
+}
+.wrx .review-diff .diff-comment header a {
+	margin-left: auto;
+	font-size: 11px;
+}
+.wrx .review-diff .diff-comment .md > :first-child {
+	margin-top: 0;
+}
+.wrx .review-diff .diff-comment .md > :last-child {
+	margin-bottom: 0;
+}
+.wrx .review-diff .diff-thread-actions {
+	padding: 4px 12px 8px;
+}
+.wrx .review-diff .review-line-comment {
+	position: static;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+}
+.wrx .review-diff .diff-thread .review-line-comment {
+	margin: 0;
+	border: 0;
+	border-top: 1px solid var(--border);
+	border-radius: 0;
+}
+.wrx .review-diff-file .ln[data-rl-pick] {
+	cursor: pointer;
+}
+.wrx .review-diff-file .ln[data-rl-pick]:hover {
+	opacity: 1;
+	color: var(--accent-text);
+}
+
+/* How far a changed file reaches: how many files import it. */
+.wrx .risk-pill {
+	flex: none;
+	padding: 1px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	border: 1px solid currentColor;
+}
+.wrx .risk-pill.high {
+	color: var(--error);
+}
+.wrx .risk-pill.medium {
+	color: var(--warning);
+}
+.wrx .risk-pill.low {
+	color: var(--muted);
+}

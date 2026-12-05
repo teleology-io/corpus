@@ -13,6 +13,7 @@ import { reviewEnv, runAgent, type Spawn } from './pr-review/runner';
 import { agentEnv } from './wrx/core.js';
 import { itemPreview } from './integrations';
 import { getReviewerSettings, listExternalReviews } from './pr-review/service';
+import { prFeedback } from './conductor-feedback';
 import { getSettings } from './settings';
 import {
 	conductorAddRepo,
@@ -98,7 +99,10 @@ interface TicketMeta {
 	/** The agent message last acted on, so one reply is handled once. */
 	handledAt?: string | null;
 	pr?: { owner: string; repo: string; number: number } | null;
+	/** Last look at the PRs' CI and comments. */
 	ciCheckedAt?: number;
+	/** Newest PR comment already looked at; feedback after it goes to the agents. */
+	feedbackAt?: string;
 	/** Blockers sent back to the agent automatically since you last stepped in. */
 	autoFixes?: number;
 }
@@ -330,7 +334,7 @@ function watch(userId: string) {
 	watchers.set(userId, t);
 }
 
-/** Runs the agent step for every working ticket. Returns how many there are. */
+/** Runs the agent step for every working or ready ticket. Returns how many there are. */
 async function syncWorking(userId: string) {
 	const { readyWhen } = await conductorSettings(userId);
 	const rows = await db
@@ -342,12 +346,20 @@ async function syncWorking(userId: string) {
 			and(
 				eq(card.userId, userId),
 				eq(card.kind, 'ticket'),
-				eq(card.column, 'working'),
+				inArray(card.column, ['working', 'ready']),
 				isNotNull(card.chatId)
 			)
 		);
 	for (const r of rows)
-		ticketAgent(userId, r.card, r, r.provider, r.card.meta as TicketMeta, 'working', readyWhen);
+		ticketAgent(
+			userId,
+			r.card,
+			r,
+			r.provider,
+			r.card.meta as TicketMeta,
+			r.card.column as Column,
+			readyWhen
+		);
 	return rows.length;
 }
 
@@ -524,8 +536,15 @@ function ticketAgent(
 		summary: meta.summary ?? null,
 		column: null as Column | null
 	};
-	if (column !== 'working') return out;
 	const fixes = meta.autoFixes ?? 0;
+	const prs = reposOf(meta).flatMap((r) => (r.pr ? [r.pr] : []));
+	// Ready cards are still watched for review comments, less often than working ones.
+	if (column === 'ready') {
+		if (snap && !snap.running && prs.length && Date.now() - (meta.ciCheckedAt ?? 0) > 180_000)
+			background(c.id, () => checkPrs(userId, c, i.title, fixes, prs, meta, false));
+		return out;
+	}
+	if (column !== 'working') return out;
 	if (!snap) {
 		if (meta.blocked !== 'The agent thread was deleted' && handling.get(c.id) !== 'gone') {
 			handling.set(c.id, 'gone');
@@ -596,11 +615,10 @@ function ticketAgent(
 		});
 		return out;
 	}
-	const prs = reposOf(meta).flatMap((r) => (r.pr ? [r.pr] : []));
-	if (readyWhen === 'ci_green' && prs.length && !meta.blocked && !busy.has(c.id)) {
-		if (Date.now() - (meta.ciCheckedAt ?? 0) > 60_000)
-			background(c.id, () => checkCi(userId, c, i.title, fixes, prs));
-	}
+	if (prs.length && !meta.blocked && Date.now() - (meta.ciCheckedAt ?? 0) > 60_000)
+		background(c.id, () =>
+			checkPrs(userId, c, i.title, fixes, prs, meta, readyWhen === 'ci_green')
+		);
 	return out;
 }
 
@@ -746,7 +764,9 @@ async function openPr(
 			}
 		);
 		r.pr = { owner, repo: name, number: pr.number, url: pr.url };
-		await patchMeta(cardId, { repos });
+		// Comments from here on are feedback for the agents.
+		await patchMeta(cardId, { repos, feedbackAt: meta.feedbackAt ?? new Date().toISOString() });
+		meta.feedbackAt ??= new Date().toISOString();
 		await db
 			.update(card)
 			.set({ prUrl: repos.find((x) => x.pr)!.pr!.url })
@@ -758,31 +778,79 @@ async function openPr(
 			`Opened ${pr.draft ? 'draft ' : ''}PR ${name}#${pr.number}`
 		);
 	}
-	if (!touched) throw new Error('The agent didn’t change anything');
+	// After feedback the agents may rightly change nothing; only a first finish with no work is wrong.
+	if (!touched && !repos.some((r) => r.pr)) throw new Error('The agent didn’t change anything');
+	if (!touched) await log(userId, cardId, 'pushed', 'No new changes to push');
 	if (readyWhen === 'draft_pr') {
 		await db.update(card).set({ column: 'ready' }).where(eq(card.id, cardId));
 		await log(userId, cardId, 'ready', 'Ready for you');
 	}
 }
 
-/** ci_green: Ready once every PR is out of draft and all their checks passed; flags failures. */
-async function checkCi(
+/**
+ * One look at the ticket's open PRs. New review feedback from others goes to the agents (a Ready card
+ * goes back to Agents working); otherwise, with `ciGreen`, the card moves to Ready once every PR is
+ * out of draft and its checks passed, and failures are flagged.
+ */
+async function checkPrs(
 	userId: string,
-	c: { id: string; chatId: string | null },
+	c: { id: string; chatId: string | null; column: string },
 	title: string,
 	fixes: number,
-	prs: { owner: string; repo: string; number: number }[]
+	prs: { owner: string; repo: string; number: number }[],
+	meta: TicketMeta,
+	ciGreen: boolean
 ) {
 	const cardId = c.id;
 	await patchMeta(cardId, { ciCheckedAt: Date.now() });
 	const token = await githubToken(userId);
+	const details = await Promise.all(prs.map((pr) => pullDetails(token, pr)));
+	// Cards from before feedback was watched start from now, not from every old comment.
+	const since = meta.feedbackAt ?? new Date().toISOString();
+	let latest = since;
+	const notes: string[] = [];
+	details.forEach((d, n) => {
+		if (d.state !== 'open') return;
+		const pr = prs[n]!;
+		const found = prFeedback(d.comments, { author: d.author, since });
+		if (found.latest > latest) latest = found.latest;
+		for (const f of found.keep)
+			notes.push(
+				`- ${pr.owner}/${pr.repo}#${pr.number}, @${f.author}${f.state === 'CHANGES_REQUESTED' ? ' requested changes' : ''}${f.path ? ` on \`${f.path}${f.line ? `:${f.line}` : ''}\`` : ''}: ${f.body.trim().slice(0, 2000) || '(no comment)'}`
+			);
+	});
+	if (latest !== meta.feedbackAt) await patchMeta(cardId, { feedbackAt: latest });
+	if (notes.length && c.chatId && conductorChat(userId, c.chatId)) {
+		conductorSend(
+			userId,
+			c.chatId,
+			[
+				'New review feedback on the PR:',
+				notes.join('\n').slice(0, 12_000),
+				'Make the changes that are right in your worktree(s) and run the matching checks. If you disagree with a comment or it needs my call, say so in your summary instead of changing it. Don’t reply on GitHub or push: Conductor pushes when you finish.',
+				"When you're done, end with `CONDUCTOR: DONE` again (or `CONDUCTOR: BLOCKED <question>`)."
+			].join('\n\n')
+		);
+		if (c.column !== 'working')
+			await db.update(card).set({ column: 'working' }).where(eq(card.id, cardId));
+		await patchMeta(cardId, { blocked: null, autoFixes: 0 });
+		await log(
+			userId,
+			cardId,
+			'pr_feedback',
+			`Sent ${notes.length} PR comment${notes.length === 1 ? '' : 's'} to the agents`
+		);
+		watch(userId);
+		return;
+	}
+	if (!ciGreen || c.column !== 'working') return;
 	let ready = true;
-	for (const pr of prs) {
-		const d = await pullDetails(token, pr);
+	for (const [n, d] of details.entries()) {
 		if (d.state !== 'open') continue;
+		const pr = prs[n]!;
 		const failed = d.checks.filter(
-			(c) =>
-				c.status === 'completed' && !['success', 'neutral', 'skipped'].includes(c.conclusion ?? '')
+			(x) =>
+				x.status === 'completed' && !['success', 'neutral', 'skipped'].includes(x.conclusion ?? '')
 		);
 		if (failed.length) {
 			const names = failed.map((x) => x.name).join(', ');
@@ -795,7 +863,7 @@ async function checkCi(
 			});
 			return;
 		}
-		const done = d.checks.length > 0 && d.checks.every((c) => c.status === 'completed');
+		const done = d.checks.length > 0 && d.checks.every((x) => x.status === 'completed');
 		if (d.draft || !done) ready = false;
 	}
 	if (ready) {
@@ -983,6 +1051,8 @@ export async function addRepo(userId: string, cardId: string, repoPath: string) 
 	if (!c) error(404, 'Card not found');
 	if (c.kind !== 'ticket' || !c.chatId || !conductorChat(userId, c.chatId))
 		error(400, 'Start agents on this ticket first');
+	if (c.column !== 'working' && c.column !== 'ready')
+		error(400, 'Repositories can be added while agents work or once the ticket is ready');
 	// A push rewrites the card's repositories when it ends.
 	if (busy.has(cardId)) error(409, 'Conductor is opening this ticket’s PR. Try again in a moment.');
 	const repos = reposOf(c.meta as TicketMeta);
@@ -1002,14 +1072,21 @@ export async function addRepo(userId: string, cardId: string, repoPath: string) 
 	} catch (e) {
 		error(400, e instanceof Error ? e.message : 'Couldn’t add the repository');
 	}
-	await patchMeta(cardId, { repos: [...repos, added.repo] });
+	await patchMeta(cardId, { repos: [...repos, added.repo], blocked: null });
+	// A Ready card goes back to the agents, so the new repository's PR opens when they finish again.
+	if (c.column !== 'working') {
+		await db.update(card).set({ column: 'working' }).where(eq(card.id, cardId));
+		await patchMeta(cardId, { autoFixes: 0 });
+		watch(userId);
+	}
 	conductorSend(
 		userId,
 		c.chatId,
 		[
 			`I added a repository to this ticket: ${r.name}${r.note ? ` (${r.note})` : ''}.`,
 			`Its worktree is ${added.dir}${added.repo.branch ? ` on branch \`${added.repo.branch}\`` : ''}. Edit it there by absolute path, not in any other checkout.`,
-			'Conductor pushes it and opens its PR with the rest. Carry on with the ticket, including any changes it needs in this repository.'
+			'Conductor pushes it and opens its PR with the rest. Carry on with the ticket, including any changes it needs in this repository.',
+			"When you're done, end with `CONDUCTOR: DONE` again (or `CONDUCTOR: BLOCKED <question>`)."
 		].join('\n')
 	);
 	await log(userId, cardId, 'repo_added', `Added ${r.name}`, 'you');

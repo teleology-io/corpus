@@ -68,7 +68,8 @@ describe('pullDetails', () => {
 		route(detailsRoutes(pull({ user: null })));
 		const details = await pullDetails('t', ref);
 		expect(details.author).toBe('unknown');
-		expect(details.comments).toEqual([{ author: 'a', body: 'hi' }]);
+		expect(details.comments).toHaveLength(1);
+		expect(details.comments[0]).toMatchObject({ author: 'a', body: 'hi' });
 	});
 });
 

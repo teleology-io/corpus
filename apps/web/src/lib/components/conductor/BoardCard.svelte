@@ -74,7 +74,16 @@
 					})}"
 					class="flex items-center gap-1"><MessageSquare class="size-3.5" /> Agent chat</a
 				>{/if}
-			{#if card.prUrl || card.kind === 'review'}<a
+			{#if card.prs.length > 1}
+				<!-- One PR per repository the agents changed. -->
+				{#each card.prs as pr (pr.url)}<a
+						href={pr.url}
+						target="_blank"
+						rel="noreferrer"
+						class="flex items-center gap-1"
+						><GitPullRequest class="size-3.5" /> {pr.repo}#{pr.number}</a
+					>{/each}
+			{:else if card.prUrl || card.kind === 'review'}<a
 					href={card.prUrl ?? card.url}
 					target="_blank"
 					rel="noreferrer"

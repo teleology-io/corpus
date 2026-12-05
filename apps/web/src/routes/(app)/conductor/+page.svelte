@@ -167,10 +167,11 @@
 		}
 	}
 
-	// Repositories a working ticket can still take on, for Add repository in the side panel.
+	// Repositories a started ticket can still take on, for Add repository in the side panel. On a
+	// Ready card, adding one sends it back to the agents.
 	const addable = $derived(
 		selected?.kind === 'ticket' &&
-			selected.column === 'working' &&
+			(selected.column === 'working' || selected.column === 'ready') &&
 			selected.chatId &&
 			!selected.chatGone
 			? data.repos.filter((r) => !selected.repoPaths.includes(r.path))

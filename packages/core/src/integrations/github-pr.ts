@@ -16,6 +16,12 @@ export interface PullComment {
 	body: string;
 	path?: string;
 	line?: number | null;
+	/** Conversation comment, review summary or line comment. */
+	kind: 'issue' | 'review' | 'line';
+	/** A review's verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED. */
+	state?: string;
+	/** When it was posted (a review's submit time). */
+	at: string;
 }
 
 export interface PullDetails {
@@ -107,6 +113,9 @@ export async function pullDetails(token: string, ref: PullRef): Promise<PullDeta
 		body: string | null;
 		path?: string;
 		line?: number | null;
+		state?: string;
+		created_at?: string;
+		submitted_at?: string;
 	};
 	const [[commits], [threads], [issue], [reviews], checks] = await Promise.all([
 		list<{ sha: string; commit: { message: string } }>(token, `${pull}/commits`),
@@ -118,12 +127,17 @@ export async function pullDetails(token: string, ref: PullRef): Promise<PullDeta
 			`${base(ref)}/commits/${pr.head.sha}/check-runs?per_page=${PAGE_SIZE}`
 		)
 	]);
-	const comment = (c: Raw): PullComment => ({
-		author: c.user?.login ?? 'unknown',
-		body: c.body ?? '',
-		path: c.path,
-		line: c.line
-	});
+	const comment =
+		(kind: PullComment['kind']) =>
+		(c: Raw): PullComment => ({
+			author: c.user?.login ?? 'unknown',
+			body: c.body ?? '',
+			path: c.path,
+			line: c.line,
+			kind,
+			state: c.state,
+			at: c.submitted_at ?? c.created_at ?? ''
+		});
 	return {
 		title: pr.title,
 		body: pr.body ?? '',
@@ -137,7 +151,11 @@ export async function pullDetails(token: string, ref: PullRef): Promise<PullDeta
 		mergeSha: pr.mergeable === true ? pr.merge_commit_sha : null,
 		mergeable: pr.mergeable,
 		commits: commits.map((c) => ({ sha: c.sha, message: c.commit.message })),
-		comments: [...issue, ...reviews, ...threads].map(comment).filter((c) => c.body.trim()),
+		comments: [
+			...issue.map(comment('issue')),
+			...reviews.map(comment('review')),
+			...threads.map(comment('line'))
+		].filter((c) => c.body.trim() || c.state === 'CHANGES_REQUESTED'),
 		checks: checks.check_runs.map((c) => ({
 			name: c.name,
 			status: c.status,

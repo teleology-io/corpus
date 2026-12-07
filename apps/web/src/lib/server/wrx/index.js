@@ -775,7 +775,7 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 					body.chatId,
 					body.text,
 					body.attachments ?? body.images,
-					body.interrupt === true
+					true // The human's messages always interrupt running agents they reach.
 				);
 				break;
 			case 'cancel':

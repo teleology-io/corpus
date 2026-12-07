@@ -568,9 +568,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		mentionColors = {},
 		renderedChat = null,
 		renderedTab = null,
-		deferred = false,
-		// Set by ⌘/Ctrl+Enter for the submit it triggers.
-		interruptNext = false;
+		deferred = false;
 	const member = (chat, memberId) => chat?.members.find((m) => m.id === memberId);
 	const avatar = (m) =>
 		`<span class="avatar-chip c${m.color ?? 0}">${esc((m.name || '?')[0].toUpperCase())}</span>`;
@@ -864,7 +862,9 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const named = handles.some((h) => ['all', 'here', 'channel', 'everyone'].includes(h))
 			? chat.members
 			: chat.members.filter((m) => handles.includes(m.handle));
-		return named.length ? named : [member(chat, chat.leadId) || chat.members[0]];
+		if (named.length) return named;
+		const working = chat.members.filter((m) => m.status === 'running');
+		return working.length ? working : [member(chat, chat.leadId) || chat.members[0]];
 	}
 	function todoBar(chat) {
 		const latest = chat.messages.findLast((m) => m.role === 'agent' && m.todos?.length);
@@ -1104,7 +1104,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 												: 'Waiting for the workspace'
 									} · up next: ${queued.map((m) => `@${esc(m.handle)}`).join(', ')}</div>`
 								: ''
-					}${chat.events.length ? `<details class="activity-log" data-open="events:${chat.id}" ${openKeys.has(`events:${chat.id}`) ? 'open' : ''}><summary>Activity & diagnostics (${chat.events.length})</summary><pre class="activity">${esc(chat.events.join('\n'))}</pre></details>` : ''}</div><button class="jump hidden" data-action="jump" aria-label="Scroll to latest">↓</button>${todoBar(chat)}<form id="message-form" class="composer"><div id="composer-menu">${menuView()}</div><div id="attachments" class="attachments" ${attachments.get(chatId)?.length ? '' : 'hidden'}>${attachmentsView(chatId)}</div><div id="dictation-status" class="dictation-status ${voice.partial ? 'partial' : ''}" ${voice.status === 'idle' ? 'hidden' : ''} aria-live="polite"><i></i><span>${esc(dictationText())}</span></div><textarea id="message" name="message" placeholder="Message ${esc(chat.title)} — @mention agents, / for commands" rows="3" aria-label="Message to agents"></textarea><div class="composer-bar"><div class="composer-left"><button type="button" class="ib" data-action="mention" title="Mention an agent" aria-label="Mention an agent">@</button><button type="button" class="ib" data-action="slash" title="Commands" aria-label="Commands">/</button><button type="button" class="ib" data-action="attach" title="Attach files — or drop / paste them" aria-label="Attach files">${icon('paperclip')}</button><input type="file" id="image-input" multiple hidden><button type="button" id="mic" class="ib mic ${voice.status}" data-action="dictate" title="${micTitle()}" aria-label="Voice input" aria-pressed="${voice.status === 'listening'}">${icon('mic')}</button><button type="button" class="auto-toggle" data-action="auto-handoff" aria-pressed="${!!chat.autoHandoff}" title="${chat.autoHandoff ? 'Auto handoffs on: agents keep handing off without pausing for you. Click to turn off.' : 'Auto handoffs off: pauses after several agent turns in a row. Click to let long automations run.'}">Auto</button><span id="recipients" class="recipients">${recipientsLabel(chat, draft)}</span></div><div class="composer-right"><small>${running ? 'Enter to queue · ⌘Enter to interrupt and redirect' : 'Enter to send · ⇧Enter for a new line'}</small><button class="primary" aria-label="Send">Send ${icon('arrow')}</button></div></div></form>`
+					}${chat.events.length ? `<details class="activity-log" data-open="events:${chat.id}" ${openKeys.has(`events:${chat.id}`) ? 'open' : ''}><summary>Activity & diagnostics (${chat.events.length})</summary><pre class="activity">${esc(chat.events.join('\n'))}</pre></details>` : ''}</div><button class="jump hidden" data-action="jump" aria-label="Scroll to latest">↓</button>${todoBar(chat)}<form id="message-form" class="composer"><div id="composer-menu">${menuView()}</div><div id="attachments" class="attachments" ${attachments.get(chatId)?.length ? '' : 'hidden'}>${attachmentsView(chatId)}</div><div id="dictation-status" class="dictation-status ${voice.partial ? 'partial' : ''}" ${voice.status === 'idle' ? 'hidden' : ''} aria-live="polite"><i></i><span>${esc(dictationText())}</span></div><textarea id="message" name="message" placeholder="Message ${esc(chat.title)} — @mention agents, / for commands" rows="3" aria-label="Message to agents"></textarea><div class="composer-bar"><div class="composer-left"><button type="button" class="ib" data-action="mention" title="Mention an agent" aria-label="Mention an agent">@</button><button type="button" class="ib" data-action="slash" title="Commands" aria-label="Commands">/</button><button type="button" class="ib" data-action="attach" title="Attach files — or drop / paste them" aria-label="Attach files">${icon('paperclip')}</button><input type="file" id="image-input" multiple hidden><button type="button" id="mic" class="ib mic ${voice.status}" data-action="dictate" title="${micTitle()}" aria-label="Voice input" aria-pressed="${voice.status === 'listening'}">${icon('mic')}</button><button type="button" class="auto-toggle" data-action="auto-handoff" aria-pressed="${!!chat.autoHandoff}" title="${chat.autoHandoff ? 'Auto handoffs on: agents keep handing off without pausing for you. Click to turn off.' : 'Auto handoffs off: pauses after several agent turns in a row. Click to let long automations run.'}">Auto</button><span id="recipients" class="recipients">${recipientsLabel(chat, draft)}</span></div><div class="composer-right"><small>${running ? 'Enter to interrupt and redirect · ⇧Enter for a new line' : 'Enter to send · ⇧Enter for a new line'}</small><button class="primary" aria-label="Send">Send ${icon('arrow')}</button></div></div></form>`
 				: `<div class="empty"><h3>Your team is ready.</h3><p>Start a thread with one or more agents — a lead, designer, engineer, marketer…</p>${btn('New conversation', 'chat', 'plus', 'primary')}</div>`
 		}</section></div>`;
 	}
@@ -4388,8 +4388,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 		if (event.target.id !== 'message-form') return;
 		event.preventDefault();
 		if (voice.session) await voice.session.stop(); // flush the phrase in flight into the box first
-		const interrupt = interruptNext;
-		interruptNext = false;
 		const message = $('#message');
 		const text = message.value;
 		const pending = attachments.get(chatId) || [];
@@ -4401,7 +4399,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 			} else {
 				await api('turn', {
 					chatId,
-					interrupt,
 					text: text.replace(/^\/\//, '/'),
 					attachments: pending.map(({ name, type, data }) => ({ name, type, data }))
 				});
@@ -4486,8 +4483,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 		if (event.key === 'Enter' && !event.shiftKey) {
 			event.preventDefault();
-			// ⌘/Ctrl+Enter stops the running agents it's sent to and redirects them with it.
-			interruptNext = event.metaKey || event.ctrlKey;
 			$('#message-form').requestSubmit();
 			return;
 		}

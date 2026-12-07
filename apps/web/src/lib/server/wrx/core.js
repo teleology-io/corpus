@@ -1971,10 +1971,16 @@ export class Engine {
 		});
 		chat.messages.push(msg);
 		chat.error = null;
+		// Unaddressed, a redirect goes to whoever is working; otherwise to the lead.
 		const targets = this.route(chat, text, null);
+		const working = interrupt
+			? chat.members.filter((m) => this.running.has(`${chat.id}:${m.id}`))
+			: [];
 		for (const m of targets.length
 			? targets
-			: [chat.members.find((m) => m.id === chat.leadId) || chat.members[0]]) {
+			: working.length
+				? working
+				: [chat.members.find((m) => m.id === chat.leadId) || chat.members[0]]) {
 			const run = interrupt && this.running.get(`${chat.id}:${m.id}`);
 			if (run) {
 				// Like Stop, but only for this member; its session resumes on the turn queued below.

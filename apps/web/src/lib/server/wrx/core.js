@@ -718,6 +718,9 @@ export class Store {
 		for (const c of this.state.chats) migrateChat(c);
 		// Threads that ended before the "Needs you" list existed count as seen.
 		this.state.inboxSince ??= now();
+		// An automation run doesn't survive a restart; its next scheduled time still comes.
+		this.state.automations ??= [];
+		for (const a of this.state.automations) a.running = false;
 		// Tasks from before steps: In progress becomes Build.
 		for (const t of this.state.tasks) {
 			t.step ??= t.status === 'doing' ? 'build' : t.status === 'done' ? 'done' : 'todo';
@@ -1252,6 +1255,10 @@ export class Engine {
 			}
 		state.chats = state.chats.filter((c) => !ids.has(c.workspaceId));
 		state.tasks = state.tasks.filter((t) => !ids.has(t.workspaceId));
+		for (const a of state.automations)
+			if (ids.has(a.workspaceId))
+				fs.rmSync(path.join(this.store.directory, 'automations', `${a.id}.json`), { force: true });
+		state.automations = state.automations.filter((a) => !ids.has(a.workspaceId));
 		for (const r of state.commandRuns)
 			if (ids.has(r.workspaceId)) fs.rmSync(this.runLogFile(r.id), { force: true });
 		state.commandRuns = state.commandRuns.filter((r) => !ids.has(r.workspaceId));

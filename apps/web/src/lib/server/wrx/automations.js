@@ -1,0 +1,322 @@
+/* eslint-disable @typescript-eslint/ban-ts-comment, no-empty -- plain JS like the rest of wrx */
+// @ts-nocheck — plain JS, like the rest of Workbench.
+// Automations: a scheduled check in a workspace (a shell command, or a read-only AI question), a
+// condition on its result, and the actions to take when it holds (Then) or doesn't (Else). The
+// scheduler lives in index.js; this runs one automation and keeps its run log on disk.
+import fs from 'node:fs';
+import path from 'node:path';
+import { id, now } from './core.js';
+
+const COMMAND_TIMEOUT_MS = 2 * 60000;
+const AI_TIMEOUT_MS = 5 * 60000;
+const OUTPUT_CHARS = 32000;
+// How much of the check's output goes into a prompt, notification or message through {output}.
+const OUTPUT_IN_TEXT = 8000;
+const KEPT_RUNS = 20;
+// An automation can run another, which can run another: no deeper than this.
+const MAX_DEPTH = 3;
+
+export const CONDITIONS = [
+	'exit0',
+	'failed',
+	'contains',
+	'matches',
+	'empty',
+	'notEmpty',
+	'yes',
+	'no'
+];
+export const ACTIONS = ['command', 'thread', 'message', 'automation', 'notify'];
+
+// Each cron field as the set of values it allows: `*`, `5`, `1-5`, `*/15`, `0-30/10`, comma lists.
+const CRON_FIELDS = [
+	[0, 59],
+	[0, 23],
+	[1, 31],
+	[1, 12],
+	[0, 7]
+];
+function cronParse(expr) {
+	const parts = String(expr || '')
+		.trim()
+		.split(/\s+/);
+	if (parts.length !== 5)
+		throw new Error('A schedule needs 5 cron fields: minute hour day month weekday');
+	return parts.map((part, i) => {
+		const [min, max] = CRON_FIELDS[i];
+		const allowed = new Set();
+		for (const item of part.split(',')) {
+			const m = item.match(/^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/);
+			if (!m) throw new Error(`Can't read "${item}" in the schedule`);
+			const from = m[1] === '*' ? min : Number(m[2]);
+			const to = m[1] === '*' ? max : m[3] !== undefined ? Number(m[3]) : m[4] ? max : from;
+			const step = m[4] ? Number(m[4]) : 1;
+			if (from < min || to > max || from > to || step < 1)
+				throw new Error(`"${item}" is out of range in the schedule`);
+			for (let v = from; v <= to; v += step) allowed.add(i === 4 && v === 7 ? 0 : v);
+		}
+		return { allowed, any: part === '*' };
+	});
+}
+/** The first minute after `from` that the 5-field cron expression allows, in this machine's time. */
+export function cronNext(expr, from = new Date()) {
+	const [minute, hour, day, month, weekday] = cronParse(expr);
+	const t = new Date(from);
+	t.setSeconds(0, 0);
+	t.setMinutes(t.getMinutes() + 1);
+	const limit = from.getTime() + 366 * 24 * 3600000;
+	while (t.getTime() <= limit) {
+		if (!month.allowed.has(t.getMonth() + 1)) {
+			t.setMonth(t.getMonth() + 1, 1);
+			t.setHours(0, 0);
+			continue;
+		}
+		// Like cron: with both day fields set, either one matching is enough.
+		const dayOk =
+			day.any || weekday.any
+				? day.allowed.has(t.getDate()) && weekday.allowed.has(t.getDay())
+				: day.allowed.has(t.getDate()) || weekday.allowed.has(t.getDay());
+		if (!dayOk) {
+			t.setDate(t.getDate() + 1);
+			t.setHours(0, 0);
+			continue;
+		}
+		if (!hour.allowed.has(t.getHours())) {
+			t.setHours(t.getHours() + 1, 0);
+			continue;
+		}
+		if (minute.allowed.has(t.getMinutes())) return t;
+		t.setMinutes(t.getMinutes() + 1);
+	}
+	throw new Error('That schedule never runs');
+}
+
+export const automationLog = (directory, automationId) =>
+	path.join(directory, 'automations', `${automationId}.json`);
+
+export function readRuns(directory, automationId) {
+	try {
+		return JSON.parse(fs.readFileSync(automationLog(directory, automationId), 'utf8'));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Runs a process to the end: stdout and stderr together (the last OUTPUT_CHARS), its exit code,
+ * or an error when it couldn't start or ran past `timeout`.
+ */
+function exec(engine, bin, args, { cwd, env, timeout, input }) {
+	return new Promise((resolve) => {
+		let output = '';
+		let child;
+		let settled = false;
+		const done = (code, error = null) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve({ output: output.slice(-OUTPUT_CHARS), code, error });
+		};
+		const timer = setTimeout(() => {
+			try {
+				process.kill(-child.pid, 'SIGKILL');
+			} catch {}
+			done(null, `Timed out after ${Math.round(timeout / 1000)}s`);
+		}, timeout);
+		try {
+			child = engine.spawn(bin, args, {
+				cwd,
+				env,
+				detached: process.platform !== 'win32',
+				stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']
+			});
+		} catch (error) {
+			return done(null, error.message);
+		}
+		const append = (chunk) => (output = (output + chunk).slice(-OUTPUT_CHARS * 2));
+		child.stdout.setEncoding('utf8');
+		child.stderr.setEncoding('utf8');
+		child.stdout.on('data', append);
+		child.stderr.on('data', append);
+		child.on('error', (error) => done(null, error.message));
+		child.on('close', (code) => done(code));
+		if (input !== undefined) {
+			child.stdin.on('error', () => {});
+			child.stdin.end(input);
+		}
+	});
+}
+
+/**
+ * Runs one automation now: its check, then the actions of whichever branch the condition picks.
+ * Returns once every action has been started (threads keep going on their own). Never throws.
+ * `trigger` says what started it: 'schedule', 'manual', or the automation that ran it.
+ */
+export async function runAutomation(h, a, trigger, depth = 0) {
+	const { store, engine, directory } = h;
+	if (a.running) return;
+	const run = {
+		id: id(),
+		at: now(),
+		trigger,
+		status: 'running',
+		branch: null,
+		steps: [],
+		threads: []
+	};
+	const runs = [run, ...readRuns(directory, a.id)].slice(0, KEPT_RUNS);
+	const save = () => {
+		fs.mkdirSync(path.dirname(automationLog(directory, a.id)), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(automationLog(directory, a.id), JSON.stringify(runs), { mode: 0o600 });
+	};
+	const failures = [];
+	a.running = true;
+	save();
+	engine.changed();
+	try {
+		const w = store.state.workspaces.find((x) => x.id === a.workspaceId);
+		if (!w) throw new Error('Its workspace was removed');
+		const environment = w.environmentId
+			? store.state.environments.find((e) => e.id === w.environmentId)
+			: null;
+		const env = engine.workspaceEnv(w, environment);
+		// A login shell, so PATH and credentials match the human's terminal.
+		const shell = [process.env.SHELL || '/bin/sh', '-lc'];
+		let output = '';
+		if (a.check.command) {
+			const r = await exec(engine, shell[0], [shell[1], a.check.command], {
+				cwd: w.path,
+				env,
+				timeout: COMMAND_TIMEOUT_MS
+			});
+			run.steps.push({ label: 'Check', command: a.check.command, ...r });
+			if (r.error) throw new Error(`The check ${r.error.toLowerCase()}`);
+			output = r.output;
+		}
+		let answer = null;
+		if (a.check.kind === 'ai') {
+			const prompt = [
+				`You are a check run by the Workbench automation "${a.name}" in ${w.path}.`,
+				"Answer the question below. Use read-only tools if you need to look at files; don't change anything.",
+				`Question: ${a.check.prompt}`,
+				a.check.command
+					? `Output of \`${a.check.command}\` (exit code ${run.steps[0].code}):\n\`\`\`\n${output.slice(-OUTPUT_IN_TEXT)}\n\`\`\``
+					: '',
+				'Reply with a short reason, then end with a line that is exactly ANSWER: YES or ANSWER: NO.'
+			]
+				.filter(Boolean)
+				.join('\n\n');
+			const r = await exec(
+				engine,
+				'claude',
+				['--print', '--permission-mode', 'plan', '--output-format', 'text'],
+				{ cwd: w.path, env, timeout: AI_TIMEOUT_MS, input: prompt }
+			);
+			run.steps.push({ label: 'Ask AI', ...r });
+			if (r.error || r.code !== 0)
+				throw new Error(`The AI check failed: ${r.error || `exited with code ${r.code}`}`);
+			answer = r.output.match(/ANSWER:\s*(YES|NO)\W*$/i)?.[1]?.toLowerCase();
+			if (!answer) throw new Error('The AI check ended without ANSWER: YES or ANSWER: NO');
+			output = r.output.replace(/\s*ANSWER:\s*(YES|NO)\W*$/i, '').trim();
+		}
+		const code = run.steps[0]?.code;
+		const { kind, value } = a.condition;
+		const met = {
+			exit0: code === 0,
+			failed: code !== 0,
+			contains: output.includes(value),
+			matches: kind === 'matches' && new RegExp(value, 'm').test(output),
+			empty: !output.trim(),
+			notEmpty: !!output.trim(),
+			yes: answer === 'yes',
+			no: answer === 'no'
+		}[kind];
+		run.branch = met ? 'then' : 'else';
+		const fill = (text) => String(text || '').replaceAll('{output}', output.slice(-OUTPUT_IN_TEXT));
+		for (const action of met ? a.then : a.else) {
+			try {
+				if (action.kind === 'command') {
+					const r = await exec(engine, shell[0], [shell[1], action.command], {
+						cwd: w.path,
+						env: { ...env, CHECK_OUTPUT: output.slice(-OUTPUT_IN_TEXT) },
+						timeout: COMMAND_TIMEOUT_MS
+					});
+					run.steps.push({ label: 'Command', command: action.command, ...r });
+					if (r.error || r.code !== 0)
+						failures.push(
+							`Command ${r.error ? r.error.toLowerCase() : `exited with code ${r.code}`}`
+						);
+				} else if (action.kind === 'thread') {
+					const chat = engine.chat({
+						workspaceId: w.id,
+						title: `${a.name} · ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`,
+						members: [{ provider: 'claude', mode: action.mode, name: 'Lead' }]
+					});
+					chat.automationId = a.id;
+					// Nobody is watching, so agents keep handing off instead of pausing for the human.
+					chat.autoHandoff = true;
+					engine.turn(chat.id, `Started by the automation “${a.name}”:\n\n${fill(action.prompt)}`);
+					run.threads.push({ chatId: chat.id, workspaceId: w.id, title: chat.title });
+					run.steps.push({ label: 'Started thread', output: chat.title, code: 0 });
+				} else if (action.kind === 'message') {
+					const chat = store.state.chats.find((c) => c.id === action.chatId);
+					if (!chat) throw new Error('The thread to message was deleted');
+					engine.turn(chat.id, `From the automation “${a.name}”:\n\n${fill(action.text)}`);
+					run.threads.push({ chatId: chat.id, workspaceId: chat.workspaceId, title: chat.title });
+					run.steps.push({ label: 'Messaged thread', output: chat.title, code: 0 });
+				} else if (action.kind === 'automation') {
+					const next = store.state.automations.find((x) => x.id === action.automationId);
+					if (!next) throw new Error('The automation to run was deleted');
+					if (depth >= MAX_DEPTH) throw new Error(`Automations can only chain ${MAX_DEPTH} deep`);
+					if (next.running) throw new Error(`"${next.name}" was already running`);
+					run.steps.push({ label: `Ran “${next.name}”`, output: '', code: 0 });
+					await runAutomation(h, next, a.name, depth + 1);
+				} else if (action.kind === 'notify') {
+					const body =
+						fill(action.text).trim() || output.trim().slice(-300) || 'The condition held.';
+					store.state.automationInbox = [
+						...(store.state.automationInbox || []),
+						{
+							id: id(),
+							automationId: a.id,
+							workspaceId: a.workspaceId,
+							title: a.name,
+							body: body.slice(0, 600),
+							tone: 'info',
+							at: now()
+						}
+					].slice(-20);
+					run.steps.push({ label: 'Notified you', output: body, code: 0 });
+				}
+			} catch (error) {
+				failures.push(error.message);
+			}
+		}
+	} catch (error) {
+		failures.push(error.message);
+	}
+	run.status = failures.length ? 'failed' : 'ok';
+	run.error = failures.join('; ') || null;
+	run.endedAt = now();
+	a.running = false;
+	a.last = { at: run.at, status: run.status, branch: run.branch };
+	if (failures.length)
+		store.state.automationInbox = [
+			...(store.state.automationInbox || []),
+			{
+				id: id(),
+				automationId: a.id,
+				workspaceId: a.workspaceId,
+				title: `${a.name} failed`,
+				body: run.error.slice(0, 600),
+				tone: 'error',
+				at: now()
+			}
+		].slice(-20);
+	try {
+		save();
+	} catch (error) {
+		console.warn('[wrx] could not save an automation run:', error.message);
+	}
+	engine.changed();
+}

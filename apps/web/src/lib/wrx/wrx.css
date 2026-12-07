@@ -1282,7 +1282,8 @@
 	padding: 0 6px;
 	font-weight: 600;
 }
-.wrx .task-repos > small {
+.wrx .task-repos > small,
+.wrx .task-done > small {
 	display: block;
 	margin-bottom: 10px;
 	color: var(--muted);
@@ -4739,6 +4740,11 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 }
 .wrx dialog:has(#setting-rules) textarea + .actions {
 	margin-top: 14px;
+}
+
+/* Automations hold a check and two action branches: a wider dialog, like Settings. */
+.wrx dialog:has([name='checkKind']) {
+	width: min(760px, 95vw);
 }
 
 /* A single review card can fill the window, like a fullscreen conversation. */

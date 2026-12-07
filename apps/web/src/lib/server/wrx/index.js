@@ -26,6 +26,14 @@ import { db, optionalEnv, schema } from '@corpus/db';
 import { searchRank } from '../search-matching.js';
 import { Terminals } from './terminal.js';
 import { hasState } from './state-db.js';
+import {
+	ACTIONS,
+	CONDITIONS,
+	automationLog,
+	cronNext,
+	readRuns,
+	runAutomation
+} from './automations.js';
 
 const root = path.resolve(process.env.WRX_DATA || '.wrx');
 const machine = { id: os.hostname(), name: os.hostname() };
@@ -647,6 +655,10 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			if (route === 'run-tasks')
 				return json(200, engine.runTasks(url.searchParams.get('workspaceId')));
 			if (route === 'run-log') return json(200, engine.runLog(url.searchParams.get('runId')));
+			if (route === 'automation-runs') {
+				const a = store.get('automations', url.searchParams.get('id'));
+				return json(200, { runs: readRuns(hosts.get(userId).directory, a.id) });
+			}
 			if (route === 'events') return events(hosts.get(userId), request);
 			if (route === 'terminal-stream') {
 				const w = store.get('workspaces', url.searchParams.get('workspaceId'));
@@ -840,6 +852,111 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				engine.changed();
 				break;
 			}
+			case 'automation': {
+				const w = store.get('workspaces', body.workspaceId);
+				const text = (value, name, max = 20000) => requireText(value, name, max);
+				const check =
+					body.check?.kind === 'ai'
+						? {
+								kind: 'ai',
+								prompt: text(body.check.prompt, 'Question for the AI'),
+								command: String(body.check.command || '')
+									.trim()
+									.slice(0, 4000)
+							}
+						: { kind: 'command', command: text(body.check?.command, 'Check command', 4000) };
+				const condition = {
+					kind: CONDITIONS.includes(body.condition?.kind) ? body.condition.kind : 'exit0',
+					value: String(body.condition?.value ?? '').slice(0, 2000)
+				};
+				if (['contains', 'matches'].includes(condition.kind) && !condition.value)
+					throw new Error('Enter the text or pattern to look for');
+				if (condition.kind === 'matches') new RegExp(condition.value, 'm'); // throws if invalid
+				if (['yes', 'no'].includes(condition.kind) !== (check.kind === 'ai'))
+					throw new Error(
+						check.kind === 'ai'
+							? 'An AI check decides by its answer: choose "The AI says yes" or "no"'
+							: 'Only an AI check answers yes or no'
+					);
+				const actions = (list, branch) =>
+					(Array.isArray(list) ? list : [])
+						.filter((x) => ACTIONS.includes(x?.kind))
+						.map((x) => {
+							if (x.kind === 'command')
+								return { kind: 'command', command: text(x.command, `${branch} command`, 4000) };
+							if (x.kind === 'thread')
+								return {
+									kind: 'thread',
+									prompt: text(x.prompt, `${branch} thread prompt`),
+									mode: ['assess', 'implement', 'review'].includes(x.mode) ? x.mode : 'assess'
+								};
+							if (x.kind === 'message') {
+								const chat = store.get('chats', x.chatId);
+								return {
+									kind: 'message',
+									chatId: chat.id,
+									text: text(x.text, `${branch} message`)
+								};
+							}
+							if (x.kind === 'automation') {
+								const other = store.get('automations', x.automationId);
+								if (other.id === body.automationId)
+									throw new Error("An automation can't run itself");
+								return { kind: 'automation', automationId: other.id };
+							}
+							return { kind: 'notify', text: String(x.text || '').slice(0, 2000) };
+						});
+				const fields = {
+					workspaceId: w.id,
+					name: text(body.name, 'Name', 120),
+					enabled: body.enabled !== false,
+					schedule: String(body.schedule || '').trim(),
+					check,
+					condition,
+					then: actions(body.then, 'Then'),
+					else: actions(body.else, 'Else')
+				};
+				if (!fields.then.length && !fields.else.length)
+					throw new Error('Choose at least one thing to do, under Then or Else');
+				fields.nextAt = cronNext(fields.schedule).toISOString(); // throws on a bad schedule
+				if (body.automationId) {
+					result = store.get('automations', body.automationId);
+					Object.assign(result, fields);
+				} else {
+					result = { id: id(), ...fields, running: false, last: null, createdAt: now() };
+					store.state.automations.push(result);
+				}
+				engine.changed();
+				break;
+			}
+			case 'automation-delete': {
+				const a = store.get('automations', body.id);
+				store.state.automations = store.state.automations.filter((x) => x.id !== a.id);
+				for (const other of store.state.automations)
+					for (const branch of ['then', 'else'])
+						other[branch] = other[branch].filter((x) => x.automationId !== a.id);
+				store.state.automationInbox = (store.state.automationInbox || []).filter(
+					(x) => x.automationId !== a.id
+				);
+				fs.rmSync(automationLog(hosts.get(userId).directory, a.id), { force: true });
+				engine.changed();
+				result = {};
+				break;
+			}
+			case 'automation-run': {
+				const a = store.get('automations', body.id);
+				if (a.running) throw new Error('It is already running');
+				void runAutomation(hosts.get(userId), a, 'manual');
+				result = {};
+				break;
+			}
+			case 'automation-seen':
+				store.state.automationInbox = (store.state.automationInbox || []).filter(
+					(x) => !body.ids?.includes(x.id)
+				);
+				engine.changed();
+				result = {};
+				break;
 			case 'file-save':
 				result = saveFile(
 					await engine.fileRoot(body.workspaceId, body.root),
@@ -955,6 +1072,40 @@ export async function checkReviewRequests() {
 		engine.changed();
 	}
 }
+// Automations whose time has come, in every loaded host. Each runs at most once per tick, and one
+// that missed its time while the server was down runs once when it's back. Hosts with saved state
+// load on the first tick, so automations run without anyone opening Workbench.
+let automationHostsLoaded = false;
+function checkAutomations() {
+	if (!automationHostsLoaded) {
+		automationHostsLoaded = true;
+		try {
+			for (const name of fs.readdirSync(root))
+				if (/^[\w-]+$/.test(name) && hasState(path.join(root, name)))
+					try {
+						host(name);
+					} catch (error) {
+						console.warn('[wrx] could not load Workbench for automations:', error.message);
+					}
+		} catch {}
+	}
+	const time = new Date();
+	for (const h of hosts.values())
+		for (const a of h.store.state.automations || []) {
+			if (!a.enabled || a.running || !a.nextAt || new Date(a.nextAt) > time) continue;
+			try {
+				a.nextAt = cronNext(a.schedule, time).toISOString();
+			} catch {
+				a.nextAt = null;
+			}
+			void runAutomation(h, a, 'schedule');
+		}
+}
+if (!globalThis.__wrxAutomations) {
+	globalThis.__wrxAutomations = setInterval(checkAutomations, 30000);
+	globalThis.__wrxAutomations.unref();
+}
+
 if (!globalThis.__wrxReviewRequests) {
 	globalThis.__wrxReviewRequests = setInterval(() => void checkReviewRequests(), 60000);
 	globalThis.__wrxReviewRequests.unref();

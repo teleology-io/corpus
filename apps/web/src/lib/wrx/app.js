@@ -30,6 +30,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			(c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
 		);
 	const icons = {
+		clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 		grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
 		branch:
 			'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10c0 6-12 3-12 10"/>',
@@ -100,6 +101,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 	let seenPosted = null;
 	// Ended reviews already marked seen from this page, so each is posted once.
 	const reviewSeenPosted = new Set();
+	// Automation notifications already shown on the desktop; null until the first load records them.
+	let automationNotified = null;
 	const btn = (label, action, symbol = 'plus', cls = '') =>
 		`<button class="${cls}" data-action="${action}">${icon(symbol)}${label}</button>`;
 	async function api(route, body) {
@@ -310,7 +313,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 							)
 							.join(
 								''
-							)}</div><div class="content">${tab === 'overview' ? overview(chats) : tab === 'agents' ? agentView(chats) : tab === 'changes' ? changes() : tab === 'files' ? filesView() : tab === 'tasks' ? tasksView() : tab === 'reviews' ? reviewsView() : tab === 'run' ? runView() : runtimeView()}</div>`
+							)}</div><div class="content">${tab === 'overview' ? overview(chats) : tab === 'agents' ? agentView(chats) : tab === 'changes' ? changes() : tab === 'files' ? filesView() : tab === 'tasks' ? tasksView() : tab === 'automations' ? automationsView() : tab === 'reviews' ? reviewsView() : tab === 'run' ? runView() : runtimeView()}</div>`
 			}<footer><span><i class="live-dot"></i> Corpus / developer workbench</span><span>${esc(state.machine?.name || 'LOCAL FIRST')} <span class="footer-divider">/</span> v0.1.0</span></footer></section>`
 		);
 		onSidebar?.($('#wrx-sidebar'), sidebarData());
@@ -411,6 +414,51 @@ export function mountWrx(root, { onSidebar } = {}) {
 				}
 			);
 		}
+		// Automations' notifications and failures: a sticky toast each until dismissed, and a desktop
+		// notification when one arrives, since the automation was set up to tell the human.
+		const automationInbox = state.automationInbox || [];
+		const automationsWaiting = new Map(automationInbox.map((n) => [`wrx-automation:${n.id}`, n]));
+		for (const t of [...toasts])
+			if (t.key?.startsWith('wrx-automation:') && !automationsWaiting.has(t.key)) {
+				dismiss(t.id);
+				inboxToasts.delete(t.key);
+			}
+		for (const [key, n] of automationsWaiting) {
+			if (inboxToasts.has(key)) continue;
+			inboxToasts.set(key, n.at);
+			const href = `/workbench?${new URLSearchParams({ workspace: n.workspaceId, tab: 'automations', automation: n.automationId })}`;
+			notify(n.title, {
+				key,
+				sticky: true,
+				tone: n.tone === 'error' ? 'error' : 'info',
+				body: n.body,
+				href,
+				ondismiss: async () => {
+					try {
+						await api('automation-seen', { ids: [n.id] });
+					} catch (e) {
+						inboxToasts.delete(key);
+						toast(`Couldn't dismiss "${n.title}": ${e.message}`, 'error');
+						if (!destroyed) render();
+					}
+				}
+			});
+			if (
+				automationNotified &&
+				!automationNotified.has(n.id) &&
+				typeof Notification !== 'undefined' &&
+				Notification.permission === 'granted'
+			) {
+				const d = new Notification(n.title, { body: n.body.slice(0, 160), tag: n.id });
+				d.onclick = () => {
+					window.focus();
+					d.close();
+					if (destroyed) location.href = href;
+					else applyLink(new URLSearchParams(href.split('?')[1]));
+				};
+			}
+		}
+		automationNotified = new Set(automationInbox.map((n) => n.id));
 		const box = $('#message');
 		if (box && box.value !== (drafts.get(chatId) || '')) box.value = drafts.get(chatId) || '';
 		// Follow new output only when already at the bottom; otherwise leave the reader where they are.
@@ -460,12 +508,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['changes', 'code', 'Changes'],
 		['files', 'folder', 'Files'],
 		['tasks', 'check', 'Tasks'],
+		['automations', 'clock', 'Automations'],
 		['reviews', 'branch', 'External reviews'],
 		['run', 'terminal', 'Run'],
 		['runtime', 'box', 'Environment']
 	];
 	// A project that's a plain folder, not a Git repository, keeps to agents and files.
-	const FOLDER_TABS = new Set(['overview', 'agents', 'files']);
+	const FOLDER_TABS = new Set(['overview', 'agents', 'files', 'automations']);
 	function shownTabs(p) {
 		const shown = p?.folder ? TABS.filter(([id]) => FOLDER_TABS.has(id)) : TABS;
 		// A link, a saved tab or an overview button can name a tab this project doesn't show.
@@ -2270,6 +2319,243 @@ export function mountWrx(root, { onSidebar } = {}) {
 						.join('') || '<div class="task-empty">Nothing here.</div>'
 				}</section>`
 		).join('')}</div>`;
+	}
+	// Automations: a scheduled check in this workspace and what to do when its condition holds or not.
+	// The open automation's run log is fetched on demand, and again whenever its last run changes.
+	const AUTOMATION_SCHEDULES = [
+		['*/5 * * * *', 'Every 5 minutes'],
+		['*/15 * * * *', 'Every 15 minutes'],
+		['*/30 * * * *', 'Every 30 minutes'],
+		['0 * * * *', 'Every hour'],
+		['0 9 * * *', 'Every day at 9:00'],
+		['0 9 * * 1-5', 'Weekdays at 9:00'],
+		['0 9 * * 1', 'Mondays at 9:00']
+	];
+	const AUTOMATION_CONDITIONS = [
+		['exit0', 'The command succeeds (exit code 0)', 'command'],
+		['failed', 'The command fails (any other exit code)', 'command'],
+		['contains', 'The output contains…', 'command'],
+		['matches', 'The output matches a regular expression…', 'command'],
+		['notEmpty', 'There is any output', 'command'],
+		['empty', 'There is no output', 'command'],
+		['yes', 'The AI answers yes', 'ai'],
+		['no', 'The AI answers no', 'ai']
+	];
+	const automations = { opened: null, runs: null, loadedFor: null, selected: null };
+	const scheduleLabel = (cron) =>
+		AUTOMATION_SCHEDULES.find(([value]) => value === cron)?.[1] ?? `Cron ${cron}`;
+	const when = (at) =>
+		new Date(at).toLocaleString([], {
+			month: 'short',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		});
+	function automationsView() {
+		const list = (state.automations || []).filter((a) => a.workspaceId === workspaceId);
+		const open = list.find((a) => a.id === automations.opened);
+		const key = open && `${open.id}:${open.last?.at}:${open.running}`;
+		if (open && automations.loadedFor !== key) {
+			automations.loadedFor = key;
+			api(`automation-runs?id=${encodeURIComponent(open.id)}`)
+				.then((r) => {
+					if (automations.loadedFor !== key) return;
+					automations.runs = r.runs;
+					if (tab === 'automations') render();
+				})
+				.catch((e) => toast(e.message, 'error'));
+		}
+		const status = (a) =>
+			a.running
+				? badge('Running', 'green')
+				: !a.enabled
+					? badge('Off')
+					: a.last?.status === 'failed'
+						? badge('Failed', 'red')
+						: a.last
+							? badge(a.last.branch === 'then' ? 'Condition met' : 'Condition not met')
+							: '';
+		const runsView = (a) => {
+			const runs =
+				automations.runs && automations.loadedFor?.startsWith(`${a.id}:`) ? automations.runs : null;
+			if (!runs) return '<div class="run-output"><pre class="runtime-log">Loading…</pre></div>';
+			if (!runs.length)
+				return '<div class="run-output"><pre class="runtime-log">No runs yet.</pre></div>';
+			const shown = runs.find((r) => r.id === automations.selected) || runs[0];
+			const chips = runs
+				.map(
+					(r) =>
+						`<button class="${r.id === shown.id ? 'active' : ''}" data-automation-select="${esc(r.id)}"><span>${esc(when(r.at))}</span>${badge(r.status === 'running' ? 'Running' : r.status === 'failed' ? 'Failed' : r.branch === 'then' ? 'Then' : 'Else', r.status === 'running' ? 'green' : r.status === 'failed' ? 'red' : '')}</button>`
+				)
+				.join('');
+			const log = shown.steps
+				.map(
+					(s) =>
+						`▸ ${s.label}${s.command ? `: $ ${s.command}` : ''}${s.error ? ` (${s.error})` : s.command ? ` (exit ${s.code})` : ''}\n${s.output?.trim() ? `${s.output.trim()}\n` : ''}`
+				)
+				.join('\n');
+			const threads = shown.threads.length
+				? `<div class="task-actions">${shown.threads.map((t) => `<a class="text-button" href="/workbench?${new URLSearchParams({ workspace: t.workspaceId, tab: 'agents', chat: t.chatId })}">${icon('chat')}${esc(t.title)}</a>`).join('')}</div>`
+				: '';
+			const trigger =
+				shown.trigger === 'schedule'
+					? 'On schedule'
+					: shown.trigger === 'manual'
+						? 'Run by you'
+						: `Run by “${shown.trigger}”`;
+			return `<div class="run-output"><div class="run-output-bar"><div class="run-history">${chips}</div><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small></div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
+		};
+		const row = (a) => {
+			const opened = a.id === automations.opened;
+			const check = a.check.kind === 'ai' ? `Ask AI: ${a.check.prompt}` : a.check.command;
+			const times = [
+				scheduleLabel(a.schedule),
+				a.enabled && a.nextAt ? `next ${when(a.nextAt)}` : '',
+				a.last ? `last ${when(a.last.at)}` : ''
+			]
+				.filter(Boolean)
+				.join(' · ');
+			return `<div class="run-item"><div class="run-task"><div class="run-task-text"><b>${esc(a.name)}</b><code>${esc(check)}</code><small>${esc(times)}</small></div><div class="run-task-actions">${status(a)}<button data-automation-open="${esc(a.id)}">${opened ? 'Hide runs' : 'Show runs'}</button><button data-automation-edit="${esc(a.id)}">Edit</button><button data-automation-delete="${esc(a.id)}">Remove</button><button data-automation-toggle="${esc(a.id)}">${a.enabled ? 'Turn off' : 'Turn on'}</button><button data-automation-run="${esc(a.id)}" ${a.running ? 'disabled' : ''}>${icon('arrow')}Run now</button></div></div>${opened ? runsView(a) : ''}</div>`;
+		};
+		const body = list.length
+			? `<section class="panel run-source"><div class="panel-heading"><h3>${icon('clock')}Automations</h3></div>${list.map(row).join('')}</section>`
+			: `<div class="empty panel">${icon('clock')}<h3>No automations yet.</h3><p>Check something on a schedule, like a command's output or a question for AI, then notify yourself, run a command or hand it to an agent.</p><button data-automation-add>${icon('plus')}Add automation</button></div>`;
+		return `<div class="section-title"><div><h2>Keep watch.</h2><p>Scheduled checks in this checkout, and what to do when they find something. They run on this computer as you, in your login shell, while Corpus is running. A run missed while it was off happens once when it's back.</p></div><div class="run-title-actions"><button data-automation-add>${icon('plus')}Add automation</button></div></div>${body}`;
+	}
+	function automationDialog(a) {
+		const chats = state.chats.filter((c) => c.workspaceId === workspaceId);
+		const others = (state.automations || []).filter(
+			(x) => x.workspaceId === workspaceId && x.id !== a?.id
+		);
+		const preset = !a || AUTOMATION_SCHEDULES.some(([value]) => value === a.schedule);
+		const option = (value, label, selected) =>
+			`<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`;
+		const ai = a?.check.kind === 'ai';
+		const branch = (name, title, hint) => {
+			const acts = a?.[name] || [];
+			const has = (kind) => acts.find((x) => x.kind === kind);
+			const box = (kind, label, fields) =>
+				`<label class="check"><input type="checkbox" name="${name}-${kind}" ${has(kind) ? 'checked' : ''}> ${label}</label><div data-action-fields="${name}-${kind}" ${has(kind) ? '' : 'hidden'}>${fields}</div>`;
+			return `<fieldset class="task-done"><legend>${title}</legend><small>${hint}</small>${box(
+				'notify',
+				'Notify me',
+				`<label>Message <small>optional</small><input name="${name}-notify-text" value="${esc(has('notify')?.text)}" placeholder="e.g. Alerts are firing: {output}"></label>`
+			)}${box(
+				'command',
+				'Run a command',
+				`<label>Command <small>the check's output is in $CHECK_OUTPUT</small><input name="${name}-command-command" value="${esc(has('command')?.command)}" placeholder="e.g. ./scripts/restart-worker.sh"></label>`
+			)}${box(
+				'thread',
+				'Start an agent thread',
+				`<label>Prompt<textarea name="${name}-thread-prompt" rows="3" placeholder="e.g. Investigate these alerts and propose a fix: {output}">${esc(has('thread')?.prompt)}</textarea></label>${select(
+					'Agent mode',
+					`${name}-thread-mode`,
+					Object.entries(MODE_LABELS)
+						.map(([value, label]) =>
+							option(value, label, (has('thread')?.mode || 'assess') === value)
+						)
+						.join('')
+				)}`
+			)}${
+				chats.length
+					? box(
+							'message',
+							'Message a thread',
+							`${select('Thread', `${name}-message-chat`, chats.map((c) => option(c.id, c.title || 'Thread', has('message')?.chatId === c.id)).join(''))}<label>Message<textarea name="${name}-message-text" rows="2" placeholder="e.g. New alerts came in: {output}">${esc(has('message')?.text)}</textarea></label>`
+						)
+					: ''
+			}${
+				others.length
+					? box(
+							'automation',
+							'Run another automation',
+							select(
+								'Automation',
+								`${name}-automation-id`,
+								others
+									.map((x) => option(x.id, x.name, has('automation')?.automationId === x.id))
+									.join('')
+							)
+						)
+					: ''
+			}</fieldset>`;
+		};
+		modal(
+			a ? `Edit ${esc(a.name)}` : 'Add an automation',
+			'Runs in this checkout on a schedule. Write <code>{output}</code> in a message or prompt to include what the check printed.',
+			`${field('Name', 'name', 'e.g. Firing alerts', a?.name)}<label class="check"><input type="checkbox" name="enabled" ${a?.enabled === false ? '' : 'checked'}> On</label>${select(
+				'When',
+				'preset',
+				AUTOMATION_SCHEDULES.map(([value, label]) =>
+					option(value, label, a ? a.schedule === value : value === '*/15 * * * *')
+				).join('') + option('custom', 'Custom cron schedule…', !preset)
+			)}<label data-automation-custom ${preset ? 'hidden' : ''}>Cron schedule <small>minute hour day month weekday, in this computer's time</small><input name="cron" value="${esc(preset ? '' : a.schedule)}" placeholder="e.g. 0 */2 * * 1-5"></label><fieldset class="task-done"><legend>Check</legend><label class="check"><input type="radio" name="checkKind" value="command" ${ai ? '' : 'checked'}> Run a command</label><label class="check"><input type="radio" name="checkKind" value="ai" ${ai ? 'checked' : ''}> Ask AI <small>a read-only Claude answers yes or no</small></label><label>Command <small data-automation-ai ${ai ? '' : 'hidden'}>optional: the AI reads its output</small><input name="checkCommand" value="${esc(a?.check.command)}" placeholder="e.g. gcx alerts list | grep -i firing"></label><label data-automation-ai ${ai ? '' : 'hidden'}>Question<textarea name="checkPrompt" rows="3" placeholder="e.g. Do any of these alerts need a human now?">${esc(a?.check.prompt)}</textarea></label>${select(
+				'If',
+				'condition',
+				AUTOMATION_CONDITIONS.map(([value, label]) =>
+					option(value, label, (a?.condition.kind || 'exit0') === value)
+				).join('')
+			)}<label data-automation-value ${['contains', 'matches'].includes(a?.condition.kind) ? '' : 'hidden'}>Text or pattern<input name="conditionValue" value="${esc(a?.condition.value)}" placeholder="e.g. firing"></label></fieldset>${branch('then', 'Then', 'When the condition holds.')}${branch('else', 'Else', "When it doesn't. Leave empty to do nothing.")}`,
+			a ? 'Save automation' : 'Add automation',
+			(body, form) => {
+				const actions = (name) =>
+					[
+						form.has(`${name}-notify`) && { kind: 'notify', text: body[`${name}-notify-text`] },
+						form.has(`${name}-command`) && {
+							kind: 'command',
+							command: body[`${name}-command-command`]
+						},
+						form.has(`${name}-thread`) && {
+							kind: 'thread',
+							prompt: body[`${name}-thread-prompt`],
+							mode: body[`${name}-thread-mode`]
+						},
+						form.has(`${name}-message`) && {
+							kind: 'message',
+							chatId: body[`${name}-message-chat`],
+							text: body[`${name}-message-text`]
+						},
+						form.has(`${name}-automation`) && {
+							kind: 'automation',
+							automationId: body[`${name}-automation-id`]
+						}
+					].filter(Boolean);
+				return api('automation', {
+					workspaceId,
+					automationId: a?.id,
+					name: body.name,
+					enabled: form.has('enabled'),
+					schedule: body.preset === 'custom' ? body.cron : body.preset,
+					check: { kind: body.checkKind, command: body.checkCommand, prompt: body.checkPrompt },
+					condition: { kind: body.condition, value: body.conditionValue },
+					then: actions('then'),
+					else: actions('else')
+				});
+			}
+		);
+		const form = $('#modal-form');
+		// Shows the fields that apply: AI ones, the custom schedule, the condition's text, each action's.
+		const sync = () => {
+			const isAi = form.elements.checkKind.value === 'ai';
+			form.querySelectorAll('[data-automation-ai]').forEach((x) => (x.hidden = !isAi));
+			const condition = form.elements.condition;
+			for (const o of condition.options)
+				o.hidden =
+					AUTOMATION_CONDITIONS.find(([value]) => value === o.value)[2] !==
+					(isAi ? 'ai' : 'command');
+			if (condition.selectedOptions[0]?.hidden)
+				condition.value = [...condition.options].find((o) => !o.hidden).value;
+			form.querySelector('[data-automation-value]').hidden = !['contains', 'matches'].includes(
+				condition.value
+			);
+			form.querySelector('[data-automation-custom]').hidden =
+				form.elements.preset.value !== 'custom';
+			form
+				.querySelectorAll('[data-action-fields]')
+				.forEach((x) => (x.hidden = !form.elements[x.dataset.actionFields].checked));
+		};
+		form.onchange = sync;
+		sync();
 	}
 	// External reviews: other people's PRs. Everything shown here passes through esc(), because PR text
 	// and reviewer output are untrusted.
@@ -4188,6 +4474,40 @@ export function mountWrx(root, { onSidebar } = {}) {
 				await loadExternalReviews();
 				toast(posted.url ? 'Posted to GitHub' : 'Posted');
 			}
+			if (target.dataset.automationAdd !== undefined) automationDialog();
+			if (target.dataset.automationEdit)
+				automationDialog(state.automations.find((a) => a.id === target.dataset.automationEdit));
+			if (target.dataset.automationOpen) {
+				const id = target.dataset.automationOpen;
+				automations.opened = automations.opened === id ? null : id;
+				automations.selected = null;
+				render();
+			}
+			if (target.dataset.automationSelect) {
+				automations.selected = target.dataset.automationSelect;
+				render();
+			}
+			if (target.dataset.automationRun) {
+				const id = target.dataset.automationRun;
+				await api('automation-run', { id });
+				automations.opened = id;
+				automations.selected = null;
+				await refresh();
+			}
+			if (target.dataset.automationToggle) {
+				const a = state.automations.find((x) => x.id === target.dataset.automationToggle);
+				await api('automation', { ...a, automationId: a.id, enabled: !a.enabled });
+				await refresh();
+			}
+			if (target.dataset.automationDelete) {
+				const a = state.automations.find((x) => x.id === target.dataset.automationDelete);
+				confirmDanger(
+					'Remove this automation?',
+					`<b>${esc(a?.name ?? 'This automation')}</b> stops running and its run history is deleted. Threads it started stay.`,
+					'Remove automation',
+					() => api('automation-delete', { id: a.id })
+				);
+			}
 			if (target.dataset.taskStart) {
 				const taskId = target.dataset.taskStart;
 				const repos = taskRuns.for === workspaceId ? taskRuns.repos : [];
@@ -4643,12 +4963,18 @@ export function mountWrx(root, { onSidebar } = {}) {
 			localStorage.setItem('wrx.workspace', ws);
 		}
 		if (
-			['overview', 'agents', 'files', 'tasks', 'reviews', 'run', 'runtime'].includes(
+			['overview', 'agents', 'files', 'tasks', 'automations', 'reviews', 'run', 'runtime'].includes(
 				params.get('tab')
 			)
 		) {
 			tab = params.get('tab');
 			if (tab === 'run') reloadRunner();
+		}
+		// From an automation's notification: show its runs.
+		if (params.get('automation')) {
+			tab = 'automations';
+			automations.opened = params.get('automation');
+			automations.selected = null;
 		}
 		// From a "Needs you" review toast: open that review's card.
 		if (params.get('review')) {

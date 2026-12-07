@@ -66,7 +66,7 @@ function lockDirectory(directory) {
 
 const userDirectory = (userId) => path.join(root, String(userId).replace(/[^\w-]/g, '_'));
 
-function host(userId) {
+export function host(userId) {
 	let h = hosts.get(userId);
 	if (h) {
 		h.terminals ??= new Terminals(); // a host from before an HMR reload that added terminals
@@ -852,83 +852,9 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				engine.changed();
 				break;
 			}
-			case 'automation': {
-				const w = store.get('workspaces', body.workspaceId);
-				const text = (value, name, max = 20000) => requireText(value, name, max);
-				const check =
-					body.check?.kind === 'ai'
-						? {
-								kind: 'ai',
-								prompt: text(body.check.prompt, 'Question for the AI'),
-								command: String(body.check.command || '')
-									.trim()
-									.slice(0, 4000)
-							}
-						: { kind: 'command', command: text(body.check?.command, 'Check command', 4000) };
-				const condition = {
-					kind: CONDITIONS.includes(body.condition?.kind) ? body.condition.kind : 'exit0',
-					value: String(body.condition?.value ?? '').slice(0, 2000)
-				};
-				if (['contains', 'matches'].includes(condition.kind) && !condition.value)
-					throw new Error('Enter the text or pattern to look for');
-				if (condition.kind === 'matches') new RegExp(condition.value, 'm'); // throws if invalid
-				if (['yes', 'no'].includes(condition.kind) !== (check.kind === 'ai'))
-					throw new Error(
-						check.kind === 'ai'
-							? 'An AI check decides by its answer: choose "The AI says yes" or "no"'
-							: 'Only an AI check answers yes or no'
-					);
-				const actions = (list, branch) =>
-					(Array.isArray(list) ? list : [])
-						.filter((x) => ACTIONS.includes(x?.kind))
-						.map((x) => {
-							if (x.kind === 'command')
-								return { kind: 'command', command: text(x.command, `${branch} command`, 4000) };
-							if (x.kind === 'thread')
-								return {
-									kind: 'thread',
-									prompt: text(x.prompt, `${branch} thread prompt`),
-									mode: ['assess', 'implement', 'review'].includes(x.mode) ? x.mode : 'assess'
-								};
-							if (x.kind === 'message') {
-								const chat = store.get('chats', x.chatId);
-								return {
-									kind: 'message',
-									chatId: chat.id,
-									text: text(x.text, `${branch} message`)
-								};
-							}
-							if (x.kind === 'automation') {
-								const other = store.get('automations', x.automationId);
-								if (other.id === body.automationId)
-									throw new Error("An automation can't run itself");
-								return { kind: 'automation', automationId: other.id };
-							}
-							return { kind: 'notify', text: String(x.text || '').slice(0, 2000) };
-						});
-				const fields = {
-					workspaceId: w.id,
-					name: text(body.name, 'Name', 120),
-					enabled: body.enabled !== false,
-					schedule: String(body.schedule || '').trim(),
-					check,
-					condition,
-					then: actions(body.then, 'Then'),
-					else: actions(body.else, 'Else')
-				};
-				if (!fields.then.length && !fields.else.length)
-					throw new Error('Choose at least one thing to do, under Then or Else');
-				fields.nextAt = cronNext(fields.schedule).toISOString(); // throws on a bad schedule
-				if (body.automationId) {
-					result = store.get('automations', body.automationId);
-					Object.assign(result, fields);
-				} else {
-					result = { id: id(), ...fields, running: false, last: null, createdAt: now() };
-					store.state.automations.push(result);
-				}
-				engine.changed();
+			case 'automation':
+				result = saveAutomation(userId, body);
 				break;
-			}
 			case 'automation-delete': {
 				const a = store.get('automations', body.id);
 				store.state.automations = store.state.automations.filter((x) => x.id !== a.id);
@@ -1156,6 +1082,95 @@ export function knownProjects(userId) {
 			.filter((w) => w.projectId === p.id)
 			.map((w) => ({ id: w.id, name: w.name, branch: w.branch, primary: w.path === p.path }))
 	}));
+}
+
+// Adds or changes an automation. The UI and the agents' automation_create tool both come here; `by`
+// names the agent that added it (null for the human).
+export function saveAutomation(userId, body, by = null) {
+	const { engine, store } = host(userId);
+	const w = store.get('workspaces', body.workspaceId);
+	const text = (value, name, max = 20000) => requireText(value, name, max);
+	const check =
+		body.check?.kind === 'ai'
+			? {
+					kind: 'ai',
+					prompt: text(body.check.prompt, 'Question for the AI'),
+					command: String(body.check.command || '')
+						.trim()
+						.slice(0, 4000)
+				}
+			: { kind: 'command', command: text(body.check?.command, 'Check command', 4000) };
+	const condition = {
+		kind: CONDITIONS.includes(body.condition?.kind) ? body.condition.kind : 'exit0',
+		value: String(body.condition?.value ?? '').slice(0, 2000)
+	};
+	if (['contains', 'matches'].includes(condition.kind) && !condition.value)
+		throw new Error('Enter the text or pattern to look for');
+	if (condition.kind === 'matches') new RegExp(condition.value, 'm'); // throws if invalid
+	if (['yes', 'no'].includes(condition.kind) !== (check.kind === 'ai'))
+		throw new Error(
+			check.kind === 'ai'
+				? 'An AI check decides by its answer: choose "The AI says yes" or "no"'
+				: 'Only an AI check answers yes or no'
+		);
+	const actions = (list, branch) =>
+		(Array.isArray(list) ? list : [])
+			.filter((x) => ACTIONS.includes(x?.kind))
+			.map((x) => {
+				if (x.kind === 'command')
+					return { kind: 'command', command: text(x.command, `${branch} command`, 4000) };
+				if (x.kind === 'thread')
+					return {
+						kind: 'thread',
+						prompt: text(x.prompt, `${branch} thread prompt`),
+						mode: ['assess', 'implement', 'review'].includes(x.mode) ? x.mode : 'assess'
+					};
+				if (x.kind === 'message') {
+					const chat = store.get('chats', x.chatId);
+					return {
+						kind: 'message',
+						chatId: chat.id,
+						text: text(x.text, `${branch} message`)
+					};
+				}
+				if (x.kind === 'automation') {
+					const other = store.get('automations', x.automationId);
+					if (other.id === body.automationId) throw new Error("An automation can't run itself");
+					return { kind: 'automation', automationId: other.id };
+				}
+				return { kind: 'notify', text: String(x.text || '').slice(0, 2000) };
+			});
+	const fields = {
+		workspaceId: w.id,
+		name: text(body.name, 'Name', 120),
+		enabled: body.enabled !== false,
+		schedule: String(body.schedule || '').trim(),
+		check,
+		condition,
+		then: actions(body.then, 'Then'),
+		else: actions(body.else, 'Else')
+	};
+	if (!fields.then.length && !fields.else.length)
+		throw new Error('Choose at least one thing to do, under Then or Else');
+	fields.nextAt = cronNext(fields.schedule).toISOString(); // throws on a bad schedule
+	if (body.automationId) {
+		const a = store.get('automations', body.automationId);
+		Object.assign(a, fields);
+		engine.changed();
+		return a;
+	} else {
+		const a = {
+			id: id(),
+			...fields,
+			running: false,
+			last: null,
+			createdAt: now(),
+			createdBy: by
+		};
+		store.state.automations.push(a);
+		engine.changed();
+		return a;
+	}
 }
 
 const MAX_SPAWNED = 5;

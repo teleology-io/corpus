@@ -4578,6 +4578,11 @@ body:has(.recording-bar) .wrx.files-fullscreen {
 .wrx .memory-fact {
 	min-width: 0;
 }
+.wrx .memory-add .actions {
+	display: flex;
+	justify-content: flex-end;
+	margin-bottom: 10px;
+}
 .wrx .memory-list {
 	display: grid;
 	gap: 8px;

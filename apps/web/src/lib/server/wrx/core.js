@@ -2084,6 +2084,19 @@ export class Engine {
 			first && this.mcpUrl && chat.corpusTools !== false
 				? `${REPO_INDEX_HINT}${chat.memory === false ? '' : `\n${MEMORY_HINT}`}`
 				: '',
+			// The hint above is in the first prompt only, while the agent CLI's own memory instructions
+			// (Claude Code's MEMORY.md) come with every turn. So a later ask to remember gets a reminder.
+			!first &&
+			this.mcpUrl &&
+			chat.corpusTools !== false &&
+			chat.memory !== false &&
+			history.some(
+				(m) =>
+					m.role === 'user' &&
+					/\b(remember|memori[sz]e|memory|save (this|that|it))\b/i.test(m.text || '')
+			)
+				? 'Asked to remember or save something? Use the Corpus remember tool (confidence instruction for what the human stated), not a MEMORY.md file or any other memory of your own.'
+				: '',
 			// Set in Settings and kept out of project memory, so they reach every project's threads.
 			first && this.store.state.rules
 				? `The human's global rules, for every project: follow them unless the human says otherwise in this thread.\n${this.store.state.rules}`
@@ -2738,6 +2751,17 @@ export class Engine {
 		if (action === 'delete-all') return m.deleteAll(w.id);
 		if (action === 'pin') return m.setPinned(w.id, factId, !!value);
 		if (action === 'scope') return m.setScope(w.id, factId, value === 'project');
+		// A fact the human writes in the dialog: their own words, so a standing instruction.
+		if (action === 'add') {
+			const fact = m.remember(w.id, {
+				text: value.text,
+				type: value.type,
+				confidence: 'instruction',
+				by: 'you'
+			});
+			if (value.projectWide) m.setScope(w.id, fact.id, true);
+			return fact;
+		}
 		throw new Error('Unknown memory action');
 	}
 	// Facts for a first prompt within MEMORY_PROMPT_TOKENS (estimated, wrapper included). Facts the

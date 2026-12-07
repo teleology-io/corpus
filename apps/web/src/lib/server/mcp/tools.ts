@@ -15,7 +15,8 @@ import { board, COLUMNS, conductorAllowed, createCard, LABEL, moveCard } from '.
 import type { Ctx } from '../ctx.js';
 import { createNote, requireNote, searchNotes } from '../notes.js';
 import { createTask, listTasks, taskInput, updateTask } from '../planner.js';
-import { agentForToken, knownProjects, spawnThread } from '../wrx/index.js';
+import { CONDITIONS } from '../wrx/automations.js';
+import { agentForToken, host, knownProjects, saveAutomation, spawnThread } from '../wrx/index.js';
 import { noteDocument } from './note-doc.js';
 import { memory } from './memory-tools.js';
 import { repo } from './repo-tools.js';
@@ -209,6 +210,130 @@ const base: Tool<AgentCtx>[] = [
 	})
 ];
 
+// One step an automation takes under Then or Else. {output} in a text is the check's output.
+const automationAction = z.discriminatedUnion('kind', [
+	z.object({
+		kind: z.literal('notify'),
+		text: z
+			.string()
+			.max(2000)
+			.default('')
+			.describe('Optional message; {output} adds the check output')
+	}),
+	z.object({
+		kind: z.literal('command'),
+		command: z
+			.string()
+			.trim()
+			.min(1)
+			.max(4000)
+			.describe('Shell command; $CHECK_OUTPUT holds the check output')
+	}),
+	z.object({
+		kind: z.literal('thread'),
+		prompt: z.string().trim().min(1).max(20_000).describe('Prompt for a new agent thread'),
+		mode: z.enum(['assess', 'implement', 'review']).default('assess')
+	}),
+	z.object({
+		kind: z.literal('message'),
+		chatId: z.string().max(100).describe('A thread id in this workspace'),
+		text: z.string().trim().min(1).max(20_000)
+	}),
+	z.object({
+		kind: z.literal('automation'),
+		automationId: z.string().max(100).describe('Another automation, from automation_list')
+	})
+]);
+
+const automations: Tool<AgentCtx>[] = [
+	tool({
+		name: 'automation_list',
+		description:
+			"List the Workbench automations in this thread's workspace: schedule, check, whether on, last result.",
+		write: false,
+		input: z.object({}),
+		run: async (ctx) =>
+			host(ctx.userId)
+				.store.state.automations.filter(
+					(a: { workspaceId: string }) => a.workspaceId === ctx.agent.chat.workspaceId
+				)
+				.map(
+					({
+						id,
+						name,
+						enabled,
+						schedule,
+						check,
+						condition,
+						then,
+						else: otherwise,
+						last,
+						createdBy
+					}: {
+						[key: string]: unknown;
+						last: { at: string; status: string; branch: string } | null;
+					}) => ({
+						id,
+						name,
+						enabled,
+						schedule,
+						check,
+						condition,
+						then,
+						else: otherwise,
+						last: last && { at: last.at, status: last.status, branch: last.branch },
+						createdBy
+					})
+				)
+	}),
+	tool({
+		name: 'automation_create',
+		description:
+			"Create a Workbench automation in this thread's workspace, only when the human asked for one. On a cron schedule it runs a check (a shell command, or an AI yes/no question that can run commands but not edit files), tests a condition on the result, then runs the Then actions when it holds and the Else actions when it doesn't. It is saved turned off: tell the human to review it and turn it on in the Automations tab. Check automation_list for an existing one first.",
+		write: true,
+		input: z.object({
+			name: z.string().trim().min(1).max(120),
+			schedule: z
+				.string()
+				.trim()
+				.min(1)
+				.max(100)
+				.describe("5-field cron in this computer's time, e.g. */15 * * * * or 0 9 * * 1-5"),
+			check: z.discriminatedUnion('kind', [
+				z.object({ kind: z.literal('command'), command: z.string().trim().min(1).max(4000) }),
+				z.object({
+					kind: z.literal('ai'),
+					prompt: z.string().trim().min(1).max(20_000).describe('A yes/no question'),
+					command: z.string().max(4000).default('').describe('Optional; the AI reads its output')
+				})
+			]),
+			condition: z.object({
+				kind: z
+					.enum(CONDITIONS as [string, ...string[]])
+					.describe(
+						'exit0/failed: the command succeeded/failed. contains/matches: output has text/regex (needs value). empty/notEmpty: output. yes/no: the AI answer (AI checks only).'
+					),
+				value: z.string().max(2000).default('')
+			}),
+			then: z.array(automationAction).max(10).default([]),
+			else: z.array(automationAction).max(10).default([])
+		}),
+		run: async (ctx, i) => {
+			const a = saveAutomation(
+				ctx.userId,
+				{ ...i, workspaceId: ctx.agent.chat.workspaceId, enabled: false },
+				ctx.agent.member.name
+			);
+			return {
+				id: a.id,
+				name: a.name,
+				enabled: false,
+				href: `/workbench?${new URLSearchParams({ workspace: a.workspaceId, tab: 'automations' })}`
+			};
+		}
+	})
+];
+
 // eventPatch fills defaults in; keep only what was asked for.
 function eventPatchOnly(patch: Record<string, unknown>) {
 	const keys = new Set(Object.keys(patch).filter((k) => patch[k] !== undefined));
@@ -263,6 +388,7 @@ export const toolsFor = (email: string, { memory: withMemory = true } = {}) => [
 	...base,
 	...repo,
 	...thread,
+	...automations,
 	...(withMemory ? memory : []),
 	...(conductorAllowed(email) ? conductor : [])
 ];

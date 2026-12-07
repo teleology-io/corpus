@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment, no-empty -- plain JS like the rest of wrx */
 // @ts-nocheck — plain JS, like the rest of Workbench.
-// Automations: a scheduled check in a workspace (a shell command, or a read-only AI question), a
+// Automations: a scheduled check in a workspace (a shell command, or an AI question that can run commands), a
 // condition on its result, and the actions to take when it holds (Then) or doesn't (Else). The
 // scheduler lives in index.js; this runs one automation and keeps its run log on disk.
 import fs from 'node:fs';
@@ -197,7 +197,7 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 		if (a.check.kind === 'ai') {
 			const prompt = [
 				`You are a check run by the Workbench automation "${a.name}" in ${w.path}.`,
-				"Answer the question below. Use read-only tools if you need to look at files; don't change anything.",
+				"Answer the question below. Run shell commands (you're in the human's login shell, with their CLIs and credentials) and read files to find out; don't edit files or change anything.",
 				`Question: ${a.check.prompt}`,
 				a.check.command
 					? `Output of \`${a.check.command}\` (exit code ${run.steps[0].code}):\n\`\`\`\n${output.slice(-OUTPUT_IN_TEXT)}\n\`\`\``
@@ -209,7 +209,16 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 			const r = await exec(
 				engine,
 				'claude',
-				['--print', '--permission-mode', 'plan', '--output-format', 'text'],
+				// Plan mode can't run commands, which most checks need (e.g. gcx). Edits stay off.
+				[
+					'--print',
+					'--permission-mode',
+					'bypassPermissions',
+					'--disallowedTools',
+					'Edit,Write,NotebookEdit',
+					'--output-format',
+					'text'
+				],
 				{ cwd: w.path, env, timeout: AI_TIMEOUT_MS, input: prompt }
 			);
 			run.steps.push({ label: 'Ask AI', ...r });
@@ -272,8 +281,7 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 					run.steps.push({ label: `Ran “${next.name}”`, output: '', code: 0 });
 					await runAutomation(h, next, a.name, depth + 1);
 				} else if (action.kind === 'notify') {
-					const body =
-						fill(action.text).trim() || output.trim().slice(-300) || 'The condition held.';
+					const body = fill(action.text).trim() || output.trim() || 'The condition held.';
 					store.state.automationInbox = [
 						...(store.state.automationInbox || []),
 						{

@@ -2411,7 +2411,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 			const times = [
 				scheduleLabel(a.schedule),
 				a.enabled && a.nextAt ? `next ${when(a.nextAt)}` : '',
-				a.last ? `last ${when(a.last.at)}` : ''
+				a.last ? `last ${when(a.last.at)}` : '',
+				a.createdBy ? `added by ${a.createdBy}` : ''
 			]
 				.filter(Boolean)
 				.join(' · ');
@@ -2489,7 +2490,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 				AUTOMATION_SCHEDULES.map(([value, label]) =>
 					option(value, label, a ? a.schedule === value : value === '*/15 * * * *')
 				).join('') + option('custom', 'Custom cron schedule…', !preset)
-			)}<label data-automation-custom ${preset ? 'hidden' : ''}>Cron schedule <small>minute hour day month weekday, in this computer's time</small><input name="cron" value="${esc(preset ? '' : a.schedule)}" placeholder="e.g. 0 */2 * * 1-5"></label><fieldset class="task-done"><legend>Check</legend><label class="check"><input type="radio" name="checkKind" value="command" ${ai ? '' : 'checked'}> Run a command</label><label class="check"><input type="radio" name="checkKind" value="ai" ${ai ? 'checked' : ''}> Ask AI <small>a read-only Claude answers yes or no</small></label><label>Command <small data-automation-ai ${ai ? '' : 'hidden'}>optional: the AI reads its output</small><input name="checkCommand" value="${esc(a?.check.command)}" placeholder="e.g. gcx alerts list | grep -i firing"></label><label data-automation-ai ${ai ? '' : 'hidden'}>Question<textarea name="checkPrompt" rows="3" placeholder="e.g. Do any of these alerts need a human now?">${esc(a?.check.prompt)}</textarea></label>${select(
+			)}<label data-automation-custom ${preset ? 'hidden' : ''}>Cron schedule <small>minute hour day month weekday, in this computer's time</small><input name="cron" value="${esc(preset ? '' : a.schedule)}" placeholder="e.g. 0 */2 * * 1-5"></label><fieldset class="task-done"><legend>Check</legend><label class="check"><input type="radio" name="checkKind" value="command" ${ai ? '' : 'checked'}> Run a command</label><label class="check"><input type="radio" name="checkKind" value="ai" ${ai ? 'checked' : ''}> Ask AI <small>Claude runs commands to find out, then answers yes or no</small></label><label>Command <small data-automation-ai ${ai ? '' : 'hidden'}>optional: the AI reads its output</small><input name="checkCommand" value="${esc(a?.check.command)}" placeholder="e.g. gcx alerts list | grep -i firing"></label><label data-automation-ai ${ai ? '' : 'hidden'}>Question<textarea name="checkPrompt" rows="3" placeholder="e.g. Do any of these alerts need a human now?">${esc(a?.check.prompt)}</textarea></label>${select(
 				'If',
 				'condition',
 				AUTOMATION_CONDITIONS.map(([value, label]) =>
@@ -3752,7 +3753,18 @@ export function mountWrx(root, { onSidebar } = {}) {
 				].filter(Boolean);
 				return `<li class="memory-fact${f.replacedBy ? ' replaced' : ''}"><div class="memory-meta">#${f.id} · ${esc(f.type)} · ${esc(f.confidence)} · ${f.scope === 'project' ? 'project-wide' : 'this worktree'} · ${esc(new Date(f.createdAt).toLocaleDateString())}${f.source.by ? ` · @${esc(f.source.by)}` : ''}${f.source.thread ? ` in “${esc(f.source.thread)}”` : ''}</div><p>${esc(f.text)}</p>${f.files.length ? `<div class="memory-files">${f.files.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : ''}${flags.length ? `<div class="memory-flags">${flags.map(esc).join(' · ')}</div>` : ''}<div class="memory-actions"><button type="button" class="text-button" data-memory="pin" data-id="${f.id}" data-value="${f.pinned ? '' : '1'}">${f.pinned ? 'Unpin' : 'Pin'}</button><button type="button" class="text-button" data-memory="scope" data-id="${f.id}" data-value="${f.scope === 'project' ? 'worktree' : 'project'}">${f.scope === 'project' ? 'Limit to this worktree' : 'Make project-wide'}</button><button type="button" class="text-button memory-delete" data-memory="delete" data-id="${f.id}">Delete</button></div></li>`;
 			};
-			d.innerHTML = `<form id="memory-form" class="memory-dialog"><div class="modal-title"><h2>Project memory</h2><button type="button" class="square" data-close aria-label="Close">×</button></div><p>Facts agents saved for later threads in <b>${esc(w.name)}</b>, plus project-wide ones. Facts you stated (instruction) are shown to agents as your standing instructions; the rest as context to check. Delete anything wrong or out of date.</p>${facts.length ? `<ul class="memory-list">${facts.map(row).join('')}</ul>` : '<p class="memory-empty">Nothing remembered yet. Agents save facts with their remember tool.</p>'}<div class="error" role="alert">${esc(error)}</div><div class="modal-footer">${facts.length ? '<button type="button" class="danger" data-memory="delete-all">Delete all…</button>' : ''}<button type="button" data-close>Close</button></div></form>`;
+			d.innerHTML = `<form id="memory-form" class="memory-dialog"><div class="modal-title"><h2>Project memory</h2><button type="button" class="square" data-close aria-label="Close">×</button></div><p>Facts agents saved for later threads in <b>${esc(w.name)}</b>, plus project-wide ones. Facts you stated (instruction) are shown to agents as your standing instructions; the rest as context to check. Delete anything wrong or out of date.</p><fieldset class="task-done memory-add"><legend>Add a fact</legend><label>Fact <small>saved as your standing instruction</small><textarea name="text" rows="2" maxlength="500" placeholder="e.g. Never commit .env files; secrets live in 1Password."></textarea></label>${select(
+				'Type',
+				'type',
+				[
+					['convention', 'Convention'],
+					['decision', 'Decision'],
+					['preference', 'Preference'],
+					['gotcha', 'Gotcha']
+				]
+					.map(([value, label]) => `<option value="${value}">${label}</option>`)
+					.join('')
+			)}<label class="check"><input type="checkbox" name="projectWide" checked> Project-wide <small>every worktree of this project sees it</small></label><div class="actions"><button type="button" data-memory="add">${icon('plus')}Add fact</button></div></fieldset>${facts.length ? `<ul class="memory-list">${facts.map(row).join('')}</ul>` : '<p class="memory-empty">Nothing remembered yet. Add a fact above, or ask an agent to remember something.</p>'}<div class="error" role="alert">${esc(error)}</div><div class="modal-footer">${facts.length ? '<button type="button" class="danger" data-memory="delete-all">Delete all…</button>' : ''}<button type="button" data-close>Close</button></div></form>`;
 			if (!d.open) d.showModal();
 			d.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => d.close()));
 			$('#memory-form').onsubmit = (event) => event.preventDefault();
@@ -3760,6 +3772,27 @@ export function mountWrx(root, { onSidebar } = {}) {
 				const b = event.target.closest('[data-memory]');
 				if (!b) return;
 				const action = b.dataset.memory;
+				if (action === 'add') {
+					const form = new FormData($('#memory-form'));
+					b.disabled = true;
+					try {
+						await api('memory', {
+							workspaceId: w.id,
+							action,
+							value: {
+								text: form.get('text'),
+								type: form.get('type'),
+								projectWide: form.has('projectWide')
+							}
+						});
+						draw((await api(`memory?workspaceId=${encodeURIComponent(w.id)}`)).facts);
+					} catch (e) {
+						// Keep what was typed: show the error without redrawing the form.
+						$('#memory-form .error').textContent = e.message;
+						b.disabled = false;
+					}
+					return;
+				}
 				if (action === 'delete-all') {
 					const shared = facts.filter((f) => f.scope === 'project').length;
 					confirmDanger(

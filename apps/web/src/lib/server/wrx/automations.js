@@ -15,6 +15,9 @@ const OUTPUT_IN_TEXT = 8000;
 const KEPT_RUNS = 20;
 // An automation can run another, which can run another: no deeper than this.
 const MAX_DEPTH = 3;
+// What stopAutomation needs to stop each running automation, by id. On globalThis so a dev reload of
+// this module can still stop runs the old copy started.
+const stops = (globalThis.__wrxAutomationStops ??= new Map());
 
 export const CONDITIONS = [
 	'exit0',
@@ -106,7 +109,7 @@ export function readRuns(directory, automationId) {
  * Runs a process to the end: stdout and stderr together (the last OUTPUT_CHARS), its exit code,
  * or an error when it couldn't start or ran past `timeout`.
  */
-function exec(engine, bin, args, { cwd, env, timeout, input }) {
+function exec(engine, bin, args, { cwd, env, timeout, input, stop }) {
 	return new Promise((resolve) => {
 		let output = '';
 		let child;
@@ -115,6 +118,7 @@ function exec(engine, bin, args, { cwd, env, timeout, input }) {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			stop.kill = null;
 			resolve({ output: output.slice(-OUTPUT_CHARS), code, error });
 		};
 		const timer = setTimeout(() => {
@@ -133,6 +137,12 @@ function exec(engine, bin, args, { cwd, env, timeout, input }) {
 		} catch (error) {
 			return done(null, error.message);
 		}
+		stop.kill = () => {
+			try {
+				process.kill(-child.pid, 'SIGKILL');
+			} catch {}
+			done(null, 'Stopped');
+		};
 		const append = (chunk) => (output = (output + chunk).slice(-OUTPUT_CHARS * 2));
 		child.stdout.setEncoding('utf8');
 		child.stderr.setEncoding('utf8');
@@ -152,6 +162,22 @@ function exec(engine, bin, args, { cwd, env, timeout, input }) {
  * Returns once every action has been started (threads keep going on their own). Never throws.
  * `trigger` says what started it: 'schedule', 'manual', or the automation that ran it.
  */
+/**
+ * Stops a running automation: kills the step it's on, skips the rest of its actions, and stops any
+ * automation it chained to. Threads it already started keep going. False when it isn't running here.
+ */
+export function stopAutomation(automationId) {
+	const stop = stops.get(automationId);
+	if (!stop) return false;
+	stop.stopped = true;
+	stop.kill?.();
+	for (let child = stop.child; child; child = child.child) {
+		child.stopped = true;
+		child.kill?.();
+	}
+	return true;
+}
+
 export async function runAutomation(h, a, trigger, depth = 0) {
 	const { store, engine, directory } = h;
 	if (a.running) return;
@@ -174,6 +200,8 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 		fs.writeFileSync(automationLog(directory, a.id), JSON.stringify(runs), { mode: 0o600 });
 	};
 	const failures = [];
+	const stop = { stopped: false, kill: null, child: null };
+	stops.set(a.id, stop);
 	a.running = true;
 	save();
 	engine.changed();
@@ -191,9 +219,11 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 			const r = await exec(engine, shell[0], [shell[1], a.check.command], {
 				cwd: w.path,
 				env,
-				timeout: COMMAND_TIMEOUT_MS
+				timeout: COMMAND_TIMEOUT_MS,
+				stop
 			});
 			run.steps.push({ label: 'Check', command: a.check.command, ...r });
+			if (stop.stopped) throw new Error('Stopped');
 			if (r.error) throw new Error(`The check ${r.error.toLowerCase()}`);
 			output = r.output;
 		}
@@ -223,9 +253,10 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 					'--output-format',
 					'text'
 				],
-				{ cwd: w.path, env, timeout: AI_TIMEOUT_MS, input: prompt }
+				{ cwd: w.path, env, timeout: AI_TIMEOUT_MS, input: prompt, stop }
 			);
 			run.steps.push({ label: 'Ask AI', ...r });
+			if (stop.stopped) throw new Error('Stopped');
 			if (r.error || r.code !== 0)
 				throw new Error(`The AI check failed: ${r.error || `exited with code ${r.code}`}`);
 			answer = r.output.match(/ANSWER:\s*(YES|NO)\W*$/i)?.[1]?.toLowerCase();
@@ -247,12 +278,14 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 		run.branch = met ? 'then' : 'else';
 		const fill = (text) => String(text || '').replaceAll('{output}', output.slice(-OUTPUT_IN_TEXT));
 		for (const action of met ? a.then : a.else) {
+			if (stop.stopped) break;
 			try {
 				if (action.kind === 'command') {
 					const r = await exec(engine, shell[0], [shell[1], action.command], {
 						cwd: w.path,
 						env: { ...env, CHECK_OUTPUT: output.slice(-OUTPUT_IN_TEXT) },
-						timeout: COMMAND_TIMEOUT_MS
+						timeout: COMMAND_TIMEOUT_MS,
+						stop
 					});
 					run.steps.push({ label: 'Command', command: action.command, ...r });
 					if (r.error || r.code !== 0)
@@ -283,7 +316,11 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 					if (depth >= MAX_DEPTH) throw new Error(`Automations can only chain ${MAX_DEPTH} deep`);
 					if (next.running) throw new Error(`"${next.name}" was already running`);
 					run.steps.push({ label: `Ran “${next.name}”`, output: '', code: 0 });
-					await runAutomation(h, next, a.name, depth + 1);
+					// runAutomation registers its stop before its first await, so Stop here reaches it.
+					const chained = runAutomation(h, next, a.name, depth + 1);
+					stop.child = stops.get(next.id);
+					await chained;
+					stop.child = null;
 				} else if (action.kind === 'notify') {
 					const body = fill(action.text).trim() || output.trim() || 'The condition held.';
 					store.state.automationInbox = [
@@ -307,12 +344,14 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 	} catch (error) {
 		failures.push(error.message);
 	}
-	run.status = failures.length ? 'failed' : 'ok';
-	run.error = failures.join('; ') || null;
+	stops.delete(a.id);
+	// Stopped by the human: not a failure, so no error toast, and later actions were skipped.
+	run.status = stop.stopped ? 'stopped' : failures.length ? 'failed' : 'ok';
+	run.error = stop.stopped ? null : failures.join('; ') || null;
 	run.endedAt = now();
 	a.running = false;
 	a.last = { at: run.at, status: run.status, branch: run.branch };
-	if (failures.length)
+	if (run.status === 'failed')
 		store.state.automationInbox = [
 			...(store.state.automationInbox || []),
 			{

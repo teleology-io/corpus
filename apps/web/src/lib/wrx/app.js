@@ -2372,9 +2372,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 					? badge('Off')
 					: a.last?.status === 'failed'
 						? badge('Failed', 'red')
-						: a.last
-							? badge(a.last.branch === 'then' ? 'Condition met' : 'Condition not met')
-							: '';
+						: a.last?.status === 'stopped'
+							? badge('Stopped')
+							: a.last
+								? badge(a.last.branch === 'then' ? 'Condition met' : 'Condition not met')
+								: '';
 		const runsView = (a) => {
 			const runs =
 				automations.runs && automations.loadedFor?.startsWith(`${a.id}:`) ? automations.runs : null;
@@ -2385,7 +2387,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			const chips = runs
 				.map(
 					(r) =>
-						`<button class="${r.id === shown.id ? 'active' : ''}" data-automation-select="${esc(r.id)}"><span>${esc(when(r.at))}</span>${badge(r.status === 'running' ? 'Running' : r.status === 'failed' ? 'Failed' : r.branch === 'then' ? 'Then' : 'Else', r.status === 'running' ? 'green' : r.status === 'failed' ? 'red' : '')}</button>`
+						`<button class="${r.id === shown.id ? 'active' : ''}" data-automation-select="${esc(r.id)}"><span>${esc(when(r.at))}</span>${badge(r.status === 'running' ? 'Running' : r.status === 'failed' ? 'Failed' : r.status === 'stopped' ? 'Stopped' : r.branch === 'then' ? 'Then' : 'Else', r.status === 'running' ? 'green' : r.status === 'failed' ? 'red' : '')}</button>`
 				)
 				.join('');
 			const log = shown.steps
@@ -2403,7 +2405,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 					: shown.trigger === 'manual'
 						? 'Run by you'
 						: `Run by “${shown.trigger}”`;
-			return `<div class="run-output"><div class="run-output-bar"><div class="run-history">${chips}</div><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small>${shown.status === 'running' ? '' : `<button data-automation-run-delete="${esc(shown.id)}" data-automation="${esc(a.id)}">Delete run</button>`}${runs.some((r) => r.status !== 'running') && runs.length > 1 ? `<button data-automation-run-clear="${esc(a.id)}">Clear finished</button>` : ''}</div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
+			return `<div class="run-output"><div class="run-output-bar"><div class="run-history">${chips}</div><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small>${shown.status === 'running' ? `<button data-automation-stop="${esc(a.id)}">Stop</button>` : `<button data-automation-run-delete="${esc(shown.id)}" data-automation="${esc(a.id)}">Delete run</button>`}${runs.some((r) => r.status !== 'running') && runs.length > 1 ? `<button data-automation-run-clear="${esc(a.id)}">Clear finished</button>` : ''}</div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
 		};
 		const row = (a) => {
 			const opened = a.id === automations.opened;
@@ -2416,7 +2418,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			]
 				.filter(Boolean)
 				.join(' · ');
-			return `<div class="run-item"><div class="run-task"><div class="run-task-text"><b>${esc(a.name)}</b><code class="automation-check">${esc(check)}</code><small>${esc(times)}</small></div><div class="run-task-actions">${status(a)}<button data-automation-open="${esc(a.id)}">${opened ? 'Hide runs' : 'Show runs'}</button><button data-automation-edit="${esc(a.id)}">Edit</button><button data-automation-delete="${esc(a.id)}">Remove</button><button data-automation-toggle="${esc(a.id)}">${a.enabled ? 'Turn off' : 'Turn on'}</button><button data-automation-run="${esc(a.id)}" ${a.running ? 'disabled' : ''}>${icon('arrow')}Run now</button></div></div>${opened ? runsView(a) : ''}</div>`;
+			return `<div class="run-item"><div class="run-task"><div class="run-task-text"><b>${esc(a.name)}</b><code class="automation-check">${esc(check)}</code><small>${esc(times)}</small></div><div class="run-task-actions">${status(a)}<button data-automation-open="${esc(a.id)}">${opened ? 'Hide runs' : 'Show runs'}</button><button data-automation-edit="${esc(a.id)}">Edit</button><button data-automation-delete="${esc(a.id)}">Remove</button><button data-automation-toggle="${esc(a.id)}">${a.enabled ? 'Turn off' : 'Turn on'}</button>${a.running ? `<button data-automation-stop="${esc(a.id)}">Stop</button>` : `<button data-automation-run="${esc(a.id)}">${icon('arrow')}Run now</button>`}</div></div>${opened ? runsView(a) : ''}</div>`;
 		};
 		const body = list.length
 			? `<section class="panel run-source"><div class="panel-heading"><h3>${icon('clock')}Automations</h3></div>${list.map(row).join('')}</section>`
@@ -4534,6 +4536,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 				await api('automation-run', { id });
 				automations.opened = id;
 				automations.selected = null;
+				await refresh();
+			}
+			if (target.dataset.automationStop) {
+				await api('automation-stop', { id: target.dataset.automationStop });
 				await refresh();
 			}
 			if (target.dataset.automationToggle) {

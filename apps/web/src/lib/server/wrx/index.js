@@ -32,7 +32,8 @@ import {
 	automationLog,
 	cronNext,
 	readRuns,
-	runAutomation
+	runAutomation,
+	stopAutomation
 } from './automations.js';
 
 const root = path.resolve(process.env.WRX_DATA || '.wrx');
@@ -876,6 +877,11 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				result = {};
 				break;
 			}
+			case 'automation-stop':
+				if (!stopAutomation(store.get('automations', body.id).id))
+					throw new Error("It isn't running");
+				result = {};
+				break;
 			case 'automation-run-delete': {
 				// One finished run, or with no runId every finished run. A run still going stays.
 				const a = store.get('automations', body.id);

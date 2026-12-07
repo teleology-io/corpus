@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { cronNext, readRuns, runAutomation } from '../../src/lib/server/wrx/automations.js';
+import {
+	cronNext,
+	readRuns,
+	runAutomation,
+	stopAutomation
+} from '../../src/lib/server/wrx/automations.js';
 
 describe('cronNext', () => {
 	const from = new Date(2026, 11, 7, 10, 7, 30); // Mon 7 Dec 2026, 10:07:30 local
@@ -112,5 +117,22 @@ describe('runAutomation', () => {
 		await runAutomation(h, a, 'manual');
 		expect(readRuns(directory, next.id)[0]).toMatchObject({ trigger: 'Alerts', status: 'ok' });
 		expect(h.store.state.automationInbox).toMatchObject([{ title: 'Next', body: 'from next' }]);
+	});
+	it('stops a run: kills its check and skips its actions, without a failure', async () => {
+		const a = automation({
+			check: { kind: 'command', command: 'sleep 30; echo firing' },
+			then: [{ kind: 'notify', text: 'never' }],
+			else: [{ kind: 'notify', text: 'never' }]
+		});
+		const h = host([a]);
+		const started = Date.now();
+		const run = runAutomation(h, a, 'manual');
+		expect(stopAutomation(a.id)).toBe(true);
+		await run;
+		expect(Date.now() - started).toBeLessThan(5000);
+		expect(readRuns(directory, a.id)[0]).toMatchObject({ status: 'stopped', error: null });
+		expect(a).toMatchObject({ running: false, last: { status: 'stopped' } });
+		expect(h.store.state.automationInbox).toEqual([]);
+		expect(stopAutomation(a.id)).toBe(false);
 	});
 });

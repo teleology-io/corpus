@@ -876,6 +876,17 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				result = {};
 				break;
 			}
+			case 'automation-run-delete': {
+				// One finished run, or with no runId every finished run. A run still going stays.
+				const a = store.get('automations', body.id);
+				const file = automationLog(hosts.get(userId).directory, a.id);
+				const runs = readRuns(hosts.get(userId).directory, a.id).filter(
+					(r) => r.status === 'running' || (body.runId ? r.id !== body.runId : false)
+				);
+				fs.writeFileSync(file, JSON.stringify(runs), { mode: 0o600 });
+				result = { runs };
+				break;
+			}
 			case 'automation-seen':
 				store.state.automationInbox = (store.state.automationInbox || []).filter(
 					(x) => !body.ids?.includes(x.id)

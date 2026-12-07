@@ -164,8 +164,12 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 		steps: [],
 		threads: []
 	};
-	const runs = [run, ...readRuns(directory, a.id)].slice(0, KEPT_RUNS);
+	// Re-read on every save, so runs the human deletes while this one is going stay deleted.
 	const save = () => {
+		const runs = [run, ...readRuns(directory, a.id).filter((r) => r.id !== run.id)].slice(
+			0,
+			KEPT_RUNS
+		);
 		fs.mkdirSync(path.dirname(automationLog(directory, a.id)), { recursive: true, mode: 0o700 });
 		fs.writeFileSync(automationLog(directory, a.id), JSON.stringify(runs), { mode: 0o600 });
 	};

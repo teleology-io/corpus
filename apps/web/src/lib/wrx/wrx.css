@@ -1417,6 +1417,13 @@
 .wrx .run-task button {
 	font-size: 11px;
 }
+/* An automation's check can be a long AI prompt: two lines in the list, the rest in Edit. */
+.wrx .run-task-text .automation-check {
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
 .wrx .run-warning {
 	padding: 0 0 16px;
 }

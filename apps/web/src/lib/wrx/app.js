@@ -2403,7 +2403,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 					: shown.trigger === 'manual'
 						? 'Run by you'
 						: `Run by “${shown.trigger}”`;
-			return `<div class="run-output"><div class="run-output-bar"><div class="run-history">${chips}</div><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small></div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
+			return `<div class="run-output"><div class="run-output-bar"><div class="run-history">${chips}</div><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small>${shown.status === 'running' ? '' : `<button data-automation-run-delete="${esc(shown.id)}" data-automation="${esc(a.id)}">Delete run</button>`}${runs.some((r) => r.status !== 'running') && runs.length > 1 ? `<button data-automation-run-clear="${esc(a.id)}">Clear finished</button>` : ''}</div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
 		};
 		const row = (a) => {
 			const opened = a.id === automations.opened;
@@ -2416,7 +2416,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			]
 				.filter(Boolean)
 				.join(' · ');
-			return `<div class="run-item"><div class="run-task"><div class="run-task-text"><b>${esc(a.name)}</b><code>${esc(check)}</code><small>${esc(times)}</small></div><div class="run-task-actions">${status(a)}<button data-automation-open="${esc(a.id)}">${opened ? 'Hide runs' : 'Show runs'}</button><button data-automation-edit="${esc(a.id)}">Edit</button><button data-automation-delete="${esc(a.id)}">Remove</button><button data-automation-toggle="${esc(a.id)}">${a.enabled ? 'Turn off' : 'Turn on'}</button><button data-automation-run="${esc(a.id)}" ${a.running ? 'disabled' : ''}>${icon('arrow')}Run now</button></div></div>${opened ? runsView(a) : ''}</div>`;
+			return `<div class="run-item"><div class="run-task"><div class="run-task-text"><b>${esc(a.name)}</b><code class="automation-check">${esc(check)}</code><small>${esc(times)}</small></div><div class="run-task-actions">${status(a)}<button data-automation-open="${esc(a.id)}">${opened ? 'Hide runs' : 'Show runs'}</button><button data-automation-edit="${esc(a.id)}">Edit</button><button data-automation-delete="${esc(a.id)}">Remove</button><button data-automation-toggle="${esc(a.id)}">${a.enabled ? 'Turn off' : 'Turn on'}</button><button data-automation-run="${esc(a.id)}" ${a.running ? 'disabled' : ''}>${icon('arrow')}Run now</button></div></div>${opened ? runsView(a) : ''}</div>`;
 		};
 		const body = list.length
 			? `<section class="panel run-source"><div class="panel-heading"><h3>${icon('clock')}Automations</h3></div>${list.map(row).join('')}</section>`
@@ -4518,6 +4518,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 			}
 			if (target.dataset.automationSelect) {
 				automations.selected = target.dataset.automationSelect;
+				render();
+			}
+			if (target.dataset.automationRunDelete || target.dataset.automationRunClear) {
+				const r = await api('automation-run-delete', {
+					id: target.dataset.automationRunClear || target.dataset.automation,
+					runId: target.dataset.automationRunDelete
+				});
+				automations.runs = r.runs;
+				automations.selected = null;
 				render();
 			}
 			if (target.dataset.automationRun) {

@@ -307,6 +307,15 @@ const automations: Tool<AgentCtx>[] = [
 					command: z.string().max(4000).default('').describe('Optional; the AI reads its output')
 				})
 			]),
+			timeoutMinutes: z
+				.number()
+				.int()
+				.min(1)
+				.max(60)
+				.optional()
+				.describe(
+					'Time limit in minutes for the check and for each command action. Defaults to 2 for a command check, 5 for an AI check.'
+				),
 			condition: z.object({
 				kind: z
 					.enum(CONDITIONS as [string, ...string[]])

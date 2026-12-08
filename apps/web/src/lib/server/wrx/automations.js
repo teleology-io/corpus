@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { id, now } from './core.js';
 
-const COMMAND_TIMEOUT_MS = 2 * 60000;
-const AI_TIMEOUT_MS = 5 * 60000;
+// Each step's time limit, unless the automation sets its own (timeoutMinutes, up to MAX_TIMEOUT_MINUTES).
+export const DEFAULT_TIMEOUT_MINUTES = { command: 2, ai: 5 };
+export const MAX_TIMEOUT_MINUTES = 60;
 const OUTPUT_CHARS = 32000;
 // How much of the check's output goes into a prompt, notification or message through {output}.
 const OUTPUT_IN_TEXT = 8000;
@@ -214,12 +215,13 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 		const env = engine.workspaceEnv(w, environment);
 		// A login shell, so PATH and credentials match the human's terminal.
 		const shell = [process.env.SHELL || '/bin/sh', '-lc'];
+		const timeout = (a.timeoutMinutes || DEFAULT_TIMEOUT_MINUTES[a.check.kind]) * 60000;
 		let output = '';
 		if (a.check.command) {
 			const r = await exec(engine, shell[0], [shell[1], a.check.command], {
 				cwd: w.path,
 				env,
-				timeout: COMMAND_TIMEOUT_MS,
+				timeout,
 				stop
 			});
 			run.steps.push({ label: 'Check', command: a.check.command, ...r });
@@ -253,7 +255,7 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 					'--output-format',
 					'text'
 				],
-				{ cwd: w.path, env, timeout: AI_TIMEOUT_MS, input: prompt, stop }
+				{ cwd: w.path, env, timeout, input: prompt, stop }
 			);
 			run.steps.push({ label: 'Ask AI', ...r });
 			if (stop.stopped) throw new Error('Stopped');
@@ -284,7 +286,7 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 					const r = await exec(engine, shell[0], [shell[1], action.command], {
 						cwd: w.path,
 						env: { ...env, CHECK_OUTPUT: output.slice(-OUTPUT_IN_TEXT) },
-						timeout: COMMAND_TIMEOUT_MS,
+						timeout,
 						stop
 					});
 					run.steps.push({ label: 'Command', command: action.command, ...r });

@@ -2341,7 +2341,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['yes', 'The AI answers yes', 'ai'],
 		['no', 'The AI answers no', 'ai']
 	];
-	const automations = { opened: null, runs: null, loadedFor: null, selected: null };
+	// startedAt: when Run now was last clicked. Stop takes its place, so a double-click would stop the run.
+	const automations = { opened: null, runs: null, loadedFor: null, selected: null, startedAt: 0 };
 	const scheduleLabel = (cron) =>
 		AUTOMATION_SCHEDULES.find(([value]) => value === cron)?.[1] ?? `Cron ${cron}`;
 	const when = (at) =>
@@ -2492,7 +2493,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 				AUTOMATION_SCHEDULES.map(([value, label]) =>
 					option(value, label, a ? a.schedule === value : value === '*/15 * * * *')
 				).join('') + option('custom', 'Custom cron schedule…', !preset)
-			)}<label data-automation-custom ${preset ? 'hidden' : ''}>Cron schedule <small>minute hour day month weekday, in this computer's time</small><input name="cron" value="${esc(preset ? '' : a.schedule)}" placeholder="e.g. 0 */2 * * 1-5"></label><fieldset class="task-done"><legend>Check</legend><label class="check"><input type="radio" name="checkKind" value="command" ${ai ? '' : 'checked'}> Run a command</label><label class="check"><input type="radio" name="checkKind" value="ai" ${ai ? 'checked' : ''}> Ask AI <small>Claude runs commands to find out, then answers yes or no</small></label><label>Command <small data-automation-ai ${ai ? '' : 'hidden'}>optional: the AI reads its output</small><input name="checkCommand" value="${esc(a?.check.command)}" placeholder="e.g. gcx alerts list | grep -i firing"></label><label data-automation-ai ${ai ? '' : 'hidden'}>Question<textarea name="checkPrompt" rows="3" placeholder="e.g. Do any of these alerts need a human now?">${esc(a?.check.prompt)}</textarea></label>${select(
+			)}<label data-automation-custom ${preset ? 'hidden' : ''}>Cron schedule <small>minute hour day month weekday, in this computer's time</small><input name="cron" value="${esc(preset ? '' : a.schedule)}" placeholder="e.g. 0 */2 * * 1-5"></label><fieldset class="task-done"><legend>Check</legend><label class="check"><input type="radio" name="checkKind" value="command" ${ai ? '' : 'checked'}> Run a command</label><label class="check"><input type="radio" name="checkKind" value="ai" ${ai ? 'checked' : ''}> Ask AI <small>Claude runs commands to find out, then answers yes or no</small></label><label>Command <small data-automation-ai ${ai ? '' : 'hidden'}>optional: the AI reads its output</small><input name="checkCommand" value="${esc(a?.check.command)}" placeholder="e.g. gcx alerts list | grep -i firing"></label><label data-automation-ai ${ai ? '' : 'hidden'}>Question<textarea name="checkPrompt" rows="3" placeholder="e.g. Do any of these alerts need a human now?">${esc(a?.check.prompt)}</textarea></label><label>Timeout <small>minutes, for the check and each command after it, up to 60</small><input name="timeoutMinutes" type="number" min="1" max="60" step="1" required value="${esc(a?.timeoutMinutes || (ai ? 5 : 2))}"></label>${select(
 				'If',
 				'condition',
 				AUTOMATION_CONDITIONS.map(([value, label]) =>
@@ -2530,6 +2531,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 					enabled: form.has('enabled'),
 					schedule: body.preset === 'custom' ? body.cron : body.preset,
 					check: { kind: body.checkKind, command: body.checkCommand, prompt: body.checkPrompt },
+					timeoutMinutes: Number(body.timeoutMinutes),
 					condition: { kind: body.condition, value: body.conditionValue },
 					then: actions('then'),
 					else: actions('else')
@@ -2538,8 +2540,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 		);
 		const form = $('#modal-form');
 		// Shows the fields that apply: AI ones, the custom schedule, the condition's text, each action's.
+		let wasAi = ai;
 		const sync = () => {
 			const isAi = form.elements.checkKind.value === 'ai';
+			// Switching the check's kind moves an untouched timeout to that kind's default (2 or 5 minutes).
+			const timeout = form.elements.timeoutMinutes;
+			if (isAi !== wasAi && timeout.value === (isAi ? '2' : '5')) timeout.value = isAi ? '5' : '2';
+			wasAi = isAi;
 			form.querySelectorAll('[data-automation-ai]').forEach((x) => (x.hidden = !isAi));
 			const condition = form.elements.condition;
 			for (const o of condition.options)
@@ -4533,12 +4540,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 			}
 			if (target.dataset.automationRun) {
 				const id = target.dataset.automationRun;
+				automations.startedAt = Date.now();
 				await api('automation-run', { id });
 				automations.opened = id;
 				automations.selected = null;
 				await refresh();
 			}
-			if (target.dataset.automationStop) {
+			if (target.dataset.automationStop && Date.now() - automations.startedAt > 1500) {
 				await api('automation-stop', { id: target.dataset.automationStop });
 				await refresh();
 			}

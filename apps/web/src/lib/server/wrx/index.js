@@ -29,6 +29,8 @@ import { hasState } from './state-db.js';
 import {
 	ACTIONS,
 	CONDITIONS,
+	DEFAULT_TIMEOUT_MINUTES,
+	MAX_TIMEOUT_MINUTES,
 	automationLog,
 	cronNext,
 	readRuns,
@@ -1163,10 +1165,15 @@ export function saveAutomation(userId, body, by = null) {
 		enabled: body.enabled !== false,
 		schedule: String(body.schedule || '').trim(),
 		check,
+		timeoutMinutes: body.timeoutMinutes
+			? Math.round(Number(body.timeoutMinutes))
+			: DEFAULT_TIMEOUT_MINUTES[check.kind],
 		condition,
 		then: actions(body.then, 'Then'),
 		else: actions(body.else, 'Else')
 	};
+	if (!(fields.timeoutMinutes >= 1 && fields.timeoutMinutes <= MAX_TIMEOUT_MINUTES))
+		throw new Error(`Set a timeout from 1 to ${MAX_TIMEOUT_MINUTES} minutes`);
 	if (!fields.then.length && !fields.else.length)
 		throw new Error('Choose at least one thing to do, under Then or Else');
 	fields.nextAt = cronNext(fields.schedule).toISOString(); // throws on a bad schedule

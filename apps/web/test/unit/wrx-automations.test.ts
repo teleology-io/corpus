@@ -135,4 +135,14 @@ describe('runAutomation', () => {
 		expect(h.store.state.automationInbox).toEqual([]);
 		expect(stopAutomation(a.id)).toBe(false);
 	});
+	it("uses the automation's own timeout", async () => {
+		// 0.01 minutes is 600ms; the dialog only allows whole minutes, this keeps the test quick.
+		const a = automation({ check: { kind: 'command', command: 'sleep 5' }, timeoutMinutes: 0.01 });
+		const h = host([a]);
+		const started = Date.now();
+		await runAutomation(h, a, 'manual');
+		expect(Date.now() - started).toBeLessThan(4000);
+		expect(readRuns(directory, a.id)[0]).toMatchObject({ status: 'failed' });
+		expect(readRuns(directory, a.id)[0].error).toMatch(/timed out/i);
+	});
 });

@@ -1103,7 +1103,7 @@ export function knownProjects(userId) {
 	}));
 }
 
-// Adds or changes an automation. The UI and the agents' automation_create tool both come here; `by`
+// Adds or changes an automation. The UI and the agents' automation_create and automation_update tools all come here; `by`
 // names the agent that added it (null for the human).
 export function saveAutomation(userId, body, by = null) {
 	const { engine, store } = host(userId);

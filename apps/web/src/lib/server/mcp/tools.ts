@@ -245,6 +245,39 @@ const automationAction = z.discriminatedUnion('kind', [
 	})
 ]);
 
+// Shared by automation_create and automation_update.
+const automationSchedule = z
+	.string()
+	.trim()
+	.min(1)
+	.max(100)
+	.describe("5-field cron in this computer's time, e.g. */15 * * * * or 0 9 * * 1-5");
+const automationCheck = z.discriminatedUnion('kind', [
+	z.object({ kind: z.literal('command'), command: z.string().trim().min(1).max(4000) }),
+	z.object({
+		kind: z.literal('ai'),
+		prompt: z.string().trim().min(1).max(20_000).describe('A yes/no question'),
+		command: z.string().max(4000).default('').describe('Optional; the AI reads its output')
+	})
+]);
+const automationTimeout = z
+	.number()
+	.int()
+	.min(1)
+	.max(60)
+	.optional()
+	.describe(
+		'Time limit in minutes for the check and for each command action. Defaults to 2 for a command check, 5 for an AI check.'
+	);
+const automationCondition = z.object({
+	kind: z
+		.enum(CONDITIONS as [string, ...string[]])
+		.describe(
+			'exit0/failed: the command succeeded/failed. contains/matches: output has text/regex (needs value). empty/notEmpty: output. yes/no: the AI answer (AI checks only).'
+		),
+	value: z.string().max(2000).default('')
+});
+
 const automations: Tool<AgentCtx>[] = [
 	tool({
 		name: 'automation_list',
@@ -267,6 +300,7 @@ const automations: Tool<AgentCtx>[] = [
 						condition,
 						then,
 						else: otherwise,
+						timeoutMinutes,
 						last,
 						createdBy
 					}: {
@@ -281,6 +315,7 @@ const automations: Tool<AgentCtx>[] = [
 						condition,
 						then,
 						else: otherwise,
+						timeoutMinutes,
 						last: last && { at: last.at, status: last.status, branch: last.branch },
 						createdBy
 					})
@@ -293,37 +328,10 @@ const automations: Tool<AgentCtx>[] = [
 		write: true,
 		input: z.object({
 			name: z.string().trim().min(1).max(120),
-			schedule: z
-				.string()
-				.trim()
-				.min(1)
-				.max(100)
-				.describe("5-field cron in this computer's time, e.g. */15 * * * * or 0 9 * * 1-5"),
-			check: z.discriminatedUnion('kind', [
-				z.object({ kind: z.literal('command'), command: z.string().trim().min(1).max(4000) }),
-				z.object({
-					kind: z.literal('ai'),
-					prompt: z.string().trim().min(1).max(20_000).describe('A yes/no question'),
-					command: z.string().max(4000).default('').describe('Optional; the AI reads its output')
-				})
-			]),
-			timeoutMinutes: z
-				.number()
-				.int()
-				.min(1)
-				.max(60)
-				.optional()
-				.describe(
-					'Time limit in minutes for the check and for each command action. Defaults to 2 for a command check, 5 for an AI check.'
-				),
-			condition: z.object({
-				kind: z
-					.enum(CONDITIONS as [string, ...string[]])
-					.describe(
-						'exit0/failed: the command succeeded/failed. contains/matches: output has text/regex (needs value). empty/notEmpty: output. yes/no: the AI answer (AI checks only).'
-					),
-				value: z.string().max(2000).default('')
-			}),
+			schedule: automationSchedule,
+			check: automationCheck,
+			timeoutMinutes: automationTimeout,
+			condition: automationCondition,
 			then: z.array(automationAction).max(10).default([]),
 			else: z.array(automationAction).max(10).default([])
 		}),
@@ -337,6 +345,46 @@ const automations: Tool<AgentCtx>[] = [
 				id: a.id,
 				name: a.name,
 				enabled: false,
+				href: `/workbench?${new URLSearchParams({ workspace: a.workspaceId, tab: 'automations' })}`
+			};
+		}
+	}),
+	tool({
+		name: 'automation_update',
+		description:
+			"Change an automation in this thread's workspace, only when the human asked for it. Pass its id (from automation_list) and only the fields to change; the rest stay. then/else replace that whole branch. Changing the check, condition, then or else turns it off until the human turns it back on in the Automations tab; changing only the name, schedule or timeout leaves it as it was.",
+		write: true,
+		// No defaults here (zod fills them in even for optional fields), so omitted fields stay as they are.
+		input: z.object({
+			id: z.string().max(100),
+			name: z.string().trim().min(1).max(120).optional(),
+			schedule: automationSchedule.optional(),
+			check: automationCheck.optional(),
+			timeoutMinutes: automationTimeout,
+			condition: automationCondition.optional(),
+			then: z.array(automationAction).max(10).optional(),
+			else: z.array(automationAction).max(10).optional()
+		}),
+		run: async (ctx, { id, ...changes }) => {
+			const current = host(ctx.userId).store.get('automations', id);
+			if (current.workspaceId !== ctx.agent.chat.workspaceId)
+				throw new Error("That automation isn't in this thread's workspace");
+			const defined = Object.fromEntries(
+				Object.entries(changes).filter(([, value]) => value !== undefined)
+			);
+			// What runs unattended changed: the human looks it over again before it runs.
+			const offAgain = ['check', 'condition', 'then', 'else'].some((k) => k in defined);
+			const a = saveAutomation(ctx.userId, {
+				...current,
+				...defined,
+				automationId: current.id,
+				enabled: current.enabled && !offAgain
+			});
+			return {
+				id: a.id,
+				name: a.name,
+				enabled: a.enabled,
+				turnedOff: current.enabled && !a.enabled,
 				href: `/workbench?${new URLSearchParams({ workspace: a.workspaceId, tab: 'automations' })}`
 			};
 		}

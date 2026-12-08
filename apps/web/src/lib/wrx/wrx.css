@@ -1460,6 +1460,13 @@
 .wrx .run-history button {
 	gap: 8px;
 }
+/* Automations put what started the shown run first, before its run chips. */
+.wrx .run-history small {
+	flex: none;
+	align-self: center;
+	color: var(--muted);
+	font-size: 11px;
+}
 .wrx .run-history button.active {
 	border-color: var(--foreground);
 }

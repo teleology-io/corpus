@@ -2385,10 +2385,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (!runs.length)
 				return '<div class="run-output"><pre class="runtime-log">No runs yet.</pre></div>';
 			const shown = runs.find((r) => r.id === automations.selected) || runs[0];
+			// A running run's Stop sits right after its chip.
 			const chips = runs
 				.map(
 					(r) =>
-						`<button class="${r.id === shown.id ? 'active' : ''}" data-automation-select="${esc(r.id)}"><span>${esc(when(r.at))}</span>${badge(r.status === 'running' ? 'Running' : r.status === 'failed' ? 'Failed' : r.status === 'stopped' ? 'Stopped' : r.branch === 'then' ? 'Then' : 'Else', r.status === 'running' ? 'green' : r.status === 'failed' ? 'red' : '')}</button>`
+						`<button class="${r.id === shown.id ? 'active' : ''}" data-automation-select="${esc(r.id)}"><span>${esc(when(r.at))}</span>${badge(r.status === 'running' ? 'Running' : r.status === 'failed' ? 'Failed' : r.status === 'stopped' ? 'Stopped' : r.branch === 'then' ? 'Then' : 'Else', r.status === 'running' ? 'green' : r.status === 'failed' ? 'red' : '')}</button>${r.status === 'running' ? `<button data-automation-stop="${esc(a.id)}">Stop</button>` : ''}`
 				)
 				.join('');
 			const log = shown.steps
@@ -2406,7 +2407,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 					: shown.trigger === 'manual'
 						? 'Run by you'
 						: `Run by “${shown.trigger}”`;
-			return `<div class="run-output"><div class="run-output-bar"><div class="run-history">${chips}</div><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small>${shown.status === 'running' ? `<button data-automation-stop="${esc(a.id)}">Stop</button>` : `<button data-automation-run-delete="${esc(shown.id)}" data-automation="${esc(a.id)}">Delete run</button>`}${runs.some((r) => r.status !== 'running') && runs.length > 1 ? `<button data-automation-run-clear="${esc(a.id)}">Clear finished</button>` : ''}</div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
+			return `<div class="run-output"><div class="run-output-bar"><div class="run-history"><small>${esc(trigger)}${shown.branch ? ` · took ${shown.branch === 'then' ? 'Then' : 'Else'}` : ''}</small>${chips}</div><div class="run-title-actions">${shown.status === 'running' ? '' : `<button data-automation-run-delete="${esc(shown.id)}" data-automation="${esc(a.id)}">Delete run</button>`}${runs.some((r) => r.status !== 'running') && runs.length > 1 ? `<button data-automation-run-clear="${esc(a.id)}">Clear finished</button>` : ''}</div></div>${shown.error ? `<p class="error run-error">${esc(shown.error)}</p>` : ''}${threads}<pre class="runtime-log">${esc(log || (shown.status === 'running' ? 'Running…' : 'Nothing to show.'))}</pre></div>`;
 		};
 		const row = (a) => {
 			const opened = a.id === automations.opened;

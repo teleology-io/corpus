@@ -46,6 +46,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		settings:
 			'<circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3"/>',
 		search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+		filter: '<path d="M4 5h16l-6 8v6l-4-2v-4z"/>',
 		chevron: '<path d="m9 6 6 6-6 6"/>',
 		menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
 		folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -599,6 +600,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['/add', 'Add an agent to this thread', '[role]'],
 		['/new', 'Start a new thread'],
 		['/stop', 'Stop running agents and clear the queue'],
+		['/filter', "Show only this thread's messages that match, or close the filter", '[text|off]'],
 		['/lead', 'Make an agent the thread lead', '@agent'],
 		['/auto', 'Toggle auto handoffs (no pause after many agent turns)', '[on|off]'],
 		[
@@ -613,6 +615,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['/spawn', 'Have an agent start a thread in another project', '<project and work>']
 	];
 	const openKeys = new Set();
+	// Chat id -> { text, changed }: the thread's open message filter, from its header icon or /filter.
+	const threadFilters = new Map();
 	let menu = null,
 		mentionColors = {},
 		renderedChat = null,
@@ -1168,9 +1172,28 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const running = working[0];
 		const queued = chat?.members.filter((m) => m.status === 'queued') || [];
 		const draft = drafts.get(chatId) || '';
+		const filter = chat && threadFilters.get(chat.id);
+		const query = filter?.text.trim().toLowerCase();
+		// Matches the loaded messages only; "Show earlier messages" still loads more to filter.
+		const shown = filter
+			? chat.messages.filter(
+					(m) =>
+						(!filter.changed || m.changes?.files?.length) &&
+						(!query ||
+							[
+								m.text,
+								m.role === 'user' ? 'you' : member(chat, m.memberId)?.handle,
+								...(m.blocks || []).map((b) => b.summary),
+								...(m.changes?.files || []).map((f) => f.path)
+							]
+								.join('\n')
+								.toLowerCase()
+								.includes(query))
+				)
+			: chat?.messages;
 		return `<div class="agent-layout"><div class="conversation-list">${conversationListHtml(chats, chat)}</div><section class="conversation-main">${
 			chat
-				? `<div class="chat-heading"><button class="square conversations-toggle" data-action="conversations" aria-label="Conversations" aria-haspopup="dialog">${icon('menu')}${chats.some((c) => c.id !== chat.id && c.members.some((m) => m.status === 'running')) ? '<i class="live-dot"></i>' : ''}</button><div class="chat-title"><h3>${esc(chat.title)}</h3><small>${chat.members.length} agent${chat.members.length === 1 ? '' : 's'} · ${esc(running ? 'working' : chat.status)}${chat.members.some((m) => m.costUsd) ? ` · ${money(chat.members.reduce((s, m) => s + (m.costUsd || 0), 0))}` : ''}</small></div><div class="roster">${chat.members.map((m) => `<button class="member ${m.status}${m.live ? ' live' : ''}" data-member="${m.id}" title="${esc(`${m.name} (@${m.handle}) · ${m.agentName || m.provider} / ${MODE_LABELS[m.mode]}${m.live ? ' · session open, background tasks can wake it' : ''}${m.role ? `\n${m.role}` : ''}`)}">${avatar(m)}<span>${esc(m.name)}</span>${m.id === chat.leadId ? '<em title="Thread lead">★</em>' : ''}<i class="member-state"></i></button>`).join('')}${btn('Add agent', 'add-member', 'plus')}${running || queued.length || chat.members.some((m) => m.live) ? btn('Stop', 'cancel', 'check') : ''}${localStorage.getItem('wrx.exportThread') === '1' ? `<button class="square" data-action="export-chat" aria-label="Export thread" title="Export thread: every message, tool call and memory fact as JSON">${icon('download')}</button>` : ''}<button class="square" data-action="conversation-fullscreen" aria-label="${conversationFullscreen ? 'Minimize conversation' : 'Expand conversation to full screen'}" aria-pressed="${conversationFullscreen}" title="${conversationFullscreen ? 'Return to normal view' : 'Full screen'}">${icon(conversationFullscreen ? 'minimize' : 'expand')}</button></div></div><div id="transcript" class="transcript">${chat.partial ? '<div class="empty"><p class="muted">Loading conversation…</p></div>' : `${hidden > 0 ? `<div class="earlier"><button class="text-button" data-action="earlier">Show earlier messages (${hidden} more)</button></div>` : ''}${!chat.messages.length ? `<div class="empty thread-welcome"><span class="logo">✻</span><h3>What should the team work on?</h3><p>Messages go to the thread lead, <b>@${esc(member(chat, chat.leadId)?.handle || '')}</b>, unless you @mention someone.<br>Agents hand work to each other with @mentions. Read-only agents work in parallel; agents that edit files take turns.</p><div class="tips"><span><kbd>@</kbd> mention an agent</span><span><kbd>@all</kbd> everyone</span><span><kbd>/</kbd> commands</span><span><kbd>Esc</kbd> stop</span></div></div>` : chat.messages.map((m) => messageView(chat, m)).join('')}`}${chat.messageAfter > 0 ? `<button class="text-button" data-action="latest">Show latest messages (${chat.messageAfter} newer)</button>` : ''}${
+				? `<div class="chat-heading"><button class="square conversations-toggle" data-action="conversations" aria-label="Conversations" aria-haspopup="dialog">${icon('menu')}${chats.some((c) => c.id !== chat.id && c.members.some((m) => m.status === 'running')) ? '<i class="live-dot"></i>' : ''}</button><div class="chat-title"><h3>${esc(chat.title)}</h3><small>${chat.members.length} agent${chat.members.length === 1 ? '' : 's'} · ${esc(running ? 'working' : chat.status)}${chat.members.some((m) => m.costUsd) ? ` · ${money(chat.members.reduce((s, m) => s + (m.costUsd || 0), 0))}` : ''}</small></div><div class="roster">${chat.members.map((m) => `<button class="member ${m.status}${m.live ? ' live' : ''}" data-member="${m.id}" title="${esc(`${m.name} (@${m.handle}) · ${m.agentName || m.provider} / ${MODE_LABELS[m.mode]}${m.live ? ' · session open, background tasks can wake it' : ''}${m.role ? `\n${m.role}` : ''}`)}">${avatar(m)}<span>${esc(m.name)}</span>${m.id === chat.leadId ? '<em title="Thread lead">★</em>' : ''}<i class="member-state"></i></button>`).join('')}${btn('Add agent', 'add-member', 'plus')}${running || queued.length || chat.members.some((m) => m.live) ? btn('Stop', 'cancel', 'check') : ''}${localStorage.getItem('wrx.exportThread') === '1' ? `<button class="square" data-action="export-chat" aria-label="Export thread" title="Export thread: every message, tool call and memory fact as JSON">${icon('download')}</button>` : ''}<button class="square" data-action="thread-filter" aria-label="Filter messages" aria-pressed="${!!filter}" title="Filter messages (/filter)">${icon('filter')}</button><button class="square" data-action="conversation-fullscreen" aria-label="${conversationFullscreen ? 'Minimize conversation' : 'Expand conversation to full screen'}" aria-pressed="${conversationFullscreen}" title="${conversationFullscreen ? 'Return to normal view' : 'Full screen'}">${icon(conversationFullscreen ? 'minimize' : 'expand')}</button></div></div>${filter ? `<div class="thread-filter"><label class="file-find">${icon('search')}<input id="thread-filter" type="search" placeholder="Filter messages: text, @agent or file…" value="${esc(filter.text)}" autocomplete="off" spellcheck="false" aria-label="Filter messages"></label><button type="button" class="auto-toggle" data-action="thread-filter-changed" aria-pressed="${filter.changed}" title="Only messages that changed files">Changed files</button><small>${shown.length} of ${chat.messages.length}${hidden > 0 ? ' loaded' : ''}</small></div>` : ''}<div id="transcript" class="transcript">${chat.partial ? '<div class="empty"><p class="muted">Loading conversation…</p></div>' : `${hidden > 0 ? `<div class="earlier"><button class="text-button" data-action="earlier">Show earlier messages (${hidden} more)</button></div>` : ''}${!chat.messages.length ? `<div class="empty thread-welcome"><span class="logo">✻</span><h3>What should the team work on?</h3><p>Messages go to the thread lead, <b>@${esc(member(chat, chat.leadId)?.handle || '')}</b>, unless you @mention someone.<br>Agents hand work to each other with @mentions. Read-only agents work in parallel; agents that edit files take turns.</p><div class="tips"><span><kbd>@</kbd> mention an agent</span><span><kbd>@all</kbd> everyone</span><span><kbd>/</kbd> commands</span><span><kbd>Esc</kbd> stop</span></div></div>` : shown.length ? shown.map((m) => messageView(chat, m)).join('') : '<div class="empty"><p class="muted">No messages match this filter.</p></div>'}`}${chat.messageAfter > 0 ? `<button class="text-button" data-action="latest">Show latest messages (${chat.messageAfter} newer)</button>` : ''}${
 						running
 							? `<div class="working"><span class="spark">✻</span>${working.map((m) => `<b>${esc(m.name)}</b>`).join(', ')} ${working.length > 1 ? 'are' : 'is'} working…${queued.length ? ` <span>Up next: ${queued.map((m) => `@${esc(m.handle)}`).join(', ')}</span>` : ''}<span class="esc">esc to stop</span></div>`
 							: queued.length
@@ -1300,6 +1323,17 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 		if (name === '/mcp') {
 			await mcpDialog(chat);
+			return true;
+		}
+		if (name === '/filter') {
+			const q = text.trim().slice(name.length).trim();
+			if (q.toLowerCase() === 'off') threadFilters.delete(chatId);
+			else
+				threadFilters.set(chatId, {
+					text: q,
+					changed: threadFilters.get(chatId)?.changed ?? false
+				});
+			render();
 			return true;
 		}
 		if (TOOL_COMMANDS[name]) {
@@ -3887,6 +3921,17 @@ export function mountWrx(root, { onSidebar } = {}) {
 			a.download = '';
 			a.click();
 		},
+		'thread-filter': () => {
+			if (threadFilters.has(chatId)) threadFilters.delete(chatId);
+			else threadFilters.set(chatId, { text: '', changed: false });
+			render();
+			$('#thread-filter')?.focus();
+		},
+		'thread-filter-changed': () => {
+			const f = threadFilters.get(chatId);
+			f.changed = !f.changed;
+			render();
+		},
 		'conversation-fullscreen': () => {
 			const transcript = $('#transcript');
 			const top = transcript?.scrollTop ?? 0;
@@ -4794,6 +4839,12 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if ($('#files-drawer').open) $('#files-drawer').close();
 			openFile(files.results[0].path);
 		}
+		if (event.target.id === 'thread-filter' && event.key === 'Escape') {
+			event.preventDefault();
+			threadFilters.delete(chatId);
+			render();
+			$('#message')?.focus();
+		}
 		if (event.target.classList.contains('file-query') && event.key === 'Escape' && files.query) {
 			event.preventDefault();
 			event.target.value = '';
@@ -4801,6 +4852,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 	});
 	on(root, 'input', (event) => {
+		if (event.target.id === 'thread-filter') {
+			threadFilters.get(chatId).text = event.target.value;
+			render();
+		}
 		if (event.target.id === 'message') {
 			drafts.set(chatId, event.target.value);
 			updateMenu();

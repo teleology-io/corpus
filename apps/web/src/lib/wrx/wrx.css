@@ -4896,6 +4896,28 @@ body:has(.recording-bar) .wrx .review-card.fullscreen {
 	color: var(--muted);
 }
 
+/* A thread's message filter, opened from the header's filter icon or /filter. */
+.wrx .thread-filter {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 20px;
+	border-bottom: 1px solid var(--border);
+}
+.wrx .thread-filter .file-find {
+	flex: 1;
+	margin: 0 !important;
+}
+.wrx .thread-filter .file-find input {
+	flex: 1;
+}
+.wrx .thread-filter small {
+	color: var(--muted);
+	font-size: 11px;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
 /* What an agent turn changed: its files listed under the message, each opening its own diff. */
 .wrx .turn-changes {
 	margin: 6px 0;

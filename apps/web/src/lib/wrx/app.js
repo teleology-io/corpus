@@ -850,6 +850,41 @@ export function mountWrx(root, { onSidebar } = {}) {
 	// transcript re-ran Markdown/escaping each time, so cost grew with the conversation.
 	const messageCache = new Map();
 	const chatSigs = new WeakMap();
+	// Patches of files an agent turn changed, fetched when a file is opened: text, or { error }.
+	const turnDiffs = new Map();
+	// What an agent turn changed, from the checkpoints taken when it began and ended. Each file opens
+	// its own diff in place.
+	function turnChangesView(chat, m) {
+		const c = m.changes;
+		if (!c?.files?.length) return '';
+		const sum = (k) => c.files.reduce((n, f) => n + (f[k] || 0), 0);
+		const stat = (added, removed) =>
+			`<span class="diff-stat"><span class="added">+${added ?? '–'}</span> <span class="removed">−${removed ?? '–'}</span></span>`;
+		const count = c.files.length + (c.more || 0);
+		const files = c.files
+			.map((f) => {
+				const key = `${m.id}:changes:${f.path}`;
+				const open = openKeys.has(key);
+				const d = turnDiffs.get(`${m.id}\0${f.path}`);
+				const body = !open
+					? ''
+					: d == null
+						? '<pre class="diff code-block review-diff">Loading…</pre>'
+						: d.error
+							? `<pre class="diff code-block review-diff">${esc(d.error)}</pre>`
+							: `<pre class="diff code-block review-diff">${d
+									.split('\n')
+									.map(
+										(line) =>
+											`<span class="${line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : ''}">${esc(line) || ' '}</span>`
+									)
+									.join('')}</pre>`;
+				return `<details class="review-diff-file" data-open="${esc(key)}" data-turn-file="${esc(f.path)}" data-turn-chat="${esc(chat.id)}" data-turn-message="${esc(m.id)}" ${open ? 'open' : ''}><summary><code title="${esc(f.path)}">${esc(f.path)}</code>${stat(f.added, f.removed)}</summary>${body}</details>`;
+			})
+			.join('');
+		const key = `${m.id}:changes`;
+		return `<details class="turn-changes" data-open="${esc(key)}" ${openKeys.has(key) ? 'open' : ''}><summary>${icon('code')}<b>${plural(count, 'file')} changed</b>${stat(sum('added'), sum('removed'))}</summary><div>${files}${c.more ? `<p class="muted">${plural(c.more, 'more file')} not listed.</p>` : ''}</div></details>`;
+	}
 	function messageView(chat, m) {
 		let chatSig = chatSigs.get(chat);
 		if (chatSig === undefined) {
@@ -899,7 +934,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		]
 			.filter(Boolean)
 			.join(' · ');
-		return `<article data-message-id="${esc(m.id)}" class="message agent ${m.status === 'running' ? 'live' : ''}">${avatar(a)}<div class="message-body"><div class="message-meta"><b class="name c${a.color ?? 0}">${esc(a.name)}</b><span class="handle">@${esc(a.handle)}</span>${a.provider ? `<span class="tag">${esc(a.agentName || a.provider)} · ${esc(MODE_LABELS[a.mode] || a.mode)}</span>` : ''}<span>${time(m.at)}</span>${m.by && m.by !== 'you' ? `<span class="via">${m.by === 'background' ? 'woken by a background task' : `via @${esc(m.by)}`}</span>` : ''}</div>${blocks}${imagesView(chat, m)}${m.status === 'running' && !m.blocks?.length ? '<div class="typing"><i></i><i></i><i></i></div>' : ''}${m.error ? `<pre class="error">${esc(m.error)}</pre>` : ''}${m.diagnostics && m.status === 'failed' ? `<details class="thinking"><summary>Provider diagnostics</summary><div>${esc(m.diagnostics)}</div></details>` : ''}${footer ? `<div class="message-footer">${esc(footer)}</div>` : ''}</div>${actions}</article>`;
+		return `<article data-message-id="${esc(m.id)}" class="message agent ${m.status === 'running' ? 'live' : ''}">${avatar(a)}<div class="message-body"><div class="message-meta"><b class="name c${a.color ?? 0}">${esc(a.name)}</b><span class="handle">@${esc(a.handle)}</span>${a.provider ? `<span class="tag">${esc(a.agentName || a.provider)} · ${esc(MODE_LABELS[a.mode] || a.mode)}</span>` : ''}<span>${time(m.at)}</span>${m.by && m.by !== 'you' ? `<span class="via">${m.by === 'background' ? 'woken by a background task' : `via @${esc(m.by)}`}</span>` : ''}</div>${blocks}${turnChangesView(chat, m)}${imagesView(chat, m)}${m.status === 'running' && !m.blocks?.length ? '<div class="typing"><i></i><i></i><i></i></div>' : ''}${m.error ? `<pre class="error">${esc(m.error)}</pre>` : ''}${m.diagnostics && m.status === 'failed' ? `<details class="thinking"><summary>Provider diagnostics</summary><div>${esc(m.diagnostics)}</div></details>` : ''}${footer ? `<div class="message-footer">${esc(footer)}</div>` : ''}</div>${actions}</article>`;
 	}
 	function recipients(chat, text) {
 		const handles = [
@@ -4720,6 +4755,18 @@ export function mountWrx(root, { onSidebar } = {}) {
 			const key = event.target.dataset?.open;
 			if (key) event.target.open ? openKeys.add(key) : openKeys.delete(key);
 			if (key?.startsWith('rdiff:')) render();
+			const { turnFile: file, turnChat: chatId, turnMessage: messageId } = event.target.dataset;
+			if (file != null && event.target.open && !turnDiffs.has(`${messageId}\0${file}`)) {
+				const done = (d) => {
+					turnDiffs.set(`${messageId}\0${file}`, d);
+					messageCache.delete(`${chatId}:${messageId}`); // its key doesn't cover the fetched diff
+					render();
+				};
+				render(); // shows Loading… while it fetches
+				api(`turn-diff?${new URLSearchParams({ chatId, messageId, file })}`)
+					.then((r) => done(r.diff || 'No changes in this file.'))
+					.catch((e) => done({ error: e.message }));
+			}
 		},
 		true
 	);

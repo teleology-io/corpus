@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { parseAcpAgents } from './acp.js';
+import { checkpointDiff } from './checkpoints.js';
 import { chooseDirectory, listDirectories } from './directories.js';
 import { listDirectory, readFilePreview, saveFile, searchFiles, serveRaw } from './files.js';
 import {
@@ -651,6 +652,15 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 					200,
 					await engine.diff(url.searchParams.get('workspaceId'), url.searchParams.get('root'))
 				);
+			if (route === 'turn-diff') {
+				const chat = store.get('chats', url.searchParams.get('chatId'));
+				const c = chat.messages.find((m) => m.id === url.searchParams.get('messageId'))?.changes;
+				if (!c) return json(404, { error: 'That turn has no recorded changes' });
+				const file = url.searchParams.get('file');
+				if (file && !c.files.some((f) => f.path === file))
+					return json(404, { error: 'That file is not in this turn' });
+				return json(200, { diff: await checkpointDiff(c.root, c.from, c.to, file) });
+			}
 			if (route === 'commit-context')
 				return json(200, await engine.commitContext(url.searchParams.get('workspaceId')));
 			if (route === 'memory')

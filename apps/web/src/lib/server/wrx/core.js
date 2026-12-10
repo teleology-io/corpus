@@ -25,6 +25,7 @@ import {
 	writeEnvFile
 } from './provision.js';
 import { AcpClient } from './acp.js';
+import { checkpoint, turnChanges } from './checkpoints.js';
 import { discoverCommands } from './discover.js';
 import { RepoMemory } from './memory.js';
 import { LEGACY_STATE, StateDb } from './state-db.js';
@@ -2360,6 +2361,18 @@ export class Engine {
 			chat.updatedAt = now();
 			this.changed();
 			this.pump();
+			// After the turn is settled, so taking the end checkpoint never holds up the next turn.
+			if (before)
+				void turnChanges(before)
+					.then((changes) => {
+						if (!changes) return;
+						msg.changes = changes;
+						this.store.touch(chat, chat.messages.indexOf(msg));
+						this.changed();
+					})
+					.catch((error) =>
+						console.warn('[wrx] could not record what a turn changed:', error.message)
+					);
 		};
 		const run = {
 			chatId: chat.id,
@@ -2369,6 +2382,9 @@ export class Engine {
 			writer: Engine.writes(member) || member.provider === 'acp',
 			child: null
 		};
+		// Files as they were when the turn began. The agent's CLI takes seconds to start and reply, so
+		// this lands before its first edit.
+		const before = run.writer ? checkpoint(w.path) : null;
 		return { key, msg, run, handle, finish };
 	}
 	// Parses one stdout line; anything that isn't JSON goes to the thread's activity log.

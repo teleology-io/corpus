@@ -232,7 +232,13 @@ const automationAction = z.discriminatedUnion('kind', [
 	z.object({
 		kind: z.literal('thread'),
 		prompt: z.string().trim().min(1).max(20_000).describe('Prompt for a new agent thread'),
-		mode: z.enum(['assess', 'implement', 'review']).default('assess')
+		mode: z.enum(['assess', 'implement', 'review']).default('assess'),
+		reuse: z
+			.boolean()
+			.default(false)
+			.describe(
+				'Post every run into one thread kept for this automation instead of a new thread each run, so the agent can compare with earlier runs'
+			)
 	}),
 	z.object({
 		kind: z.literal('message'),

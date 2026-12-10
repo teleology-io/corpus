@@ -16,6 +16,8 @@ const OUTPUT_IN_TEXT = 8000;
 const KEPT_RUNS = 20;
 // An automation can run another, which can run another: no deeper than this.
 const MAX_DEPTH = 3;
+// Failed runs in a row, from any trigger, that turn an automation off.
+const PAUSE_AFTER = 3;
 // What stopAutomation needs to stop each running automation, by id. On globalThis so a dev reload of
 // this module can still stop runs the old copy started.
 const stops = (globalThis.__wrxAutomationStops ??= new Map());
@@ -231,12 +233,18 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 		}
 		let answer = null;
 		if (a.check.kind === 'ai') {
+			// The last finished answer, so this run can say what's new, still going, or fixed since.
+			const last = readRuns(directory, a.id).find((r) => r.id !== run.id && r.status === 'ok');
+			const previous = last?.steps.find((s) => s.label === 'Ask AI');
 			const prompt = [
 				`You are a check run by the Workbench automation "${a.name}" in ${w.path}.`,
 				"Answer the question below. Run shell commands (you're in the human's login shell, with their CLIs and credentials) and read files to find out; don't edit files or change anything.",
 				`Question: ${a.check.prompt}`,
 				a.check.command
 					? `Output of \`${a.check.command}\` (exit code ${run.steps[0].code}):\n\`\`\`\n${output.slice(-OUTPUT_IN_TEXT)}\n\`\`\``
+					: '',
+				previous?.output
+					? `For context, the previous run (${last.at}) reported this. Where it helps, say what's new, still happening or resolved since then:\n\`\`\`\n${previous.output.slice(-OUTPUT_IN_TEXT)}\n\`\`\``
 					: '',
 				'Reply with a short reason, then end with a line that is exactly ANSWER: YES or ANSWER: NO.'
 			]
@@ -294,6 +302,25 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 						failures.push(
 							`Command ${r.error ? r.error.toLowerCase() : `exited with code ${r.code}`}`
 						);
+				} else if (action.kind === 'thread' && action.reuse) {
+					// One thread for every run of this automation, so each run builds on the last.
+					let chat = store.state.chats.find((c) => c.id === a.threadChatId);
+					if (!chat) {
+						chat = engine.chat({
+							workspaceId: w.id,
+							title: a.name,
+							members: [{ provider: 'claude', mode: action.mode, name: 'Lead' }]
+						});
+						chat.automationId = a.id;
+						chat.autoHandoff = true;
+						a.threadChatId = chat.id;
+					}
+					engine.turn(
+						chat.id,
+						`New run of the automation “${a.name}” (${run.at}). Compare with earlier runs in this thread where it helps:\n\n${fill(action.prompt)}`
+					);
+					run.threads.push({ chatId: chat.id, workspaceId: w.id, title: chat.title });
+					run.steps.push({ label: 'Messaged its thread', output: chat.title, code: 0 });
 				} else if (action.kind === 'thread') {
 					const chat = engine.chat({
 						workspaceId: w.id,
@@ -353,6 +380,16 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 	run.endedAt = now();
 	a.running = false;
 	a.last = { at: run.at, status: run.status, branch: run.branch };
+	// Turn it off after PAUSE_AFTER failures in a row, so a broken login doesn't fail every run unseen.
+	const paused =
+		run.status === 'failed' &&
+		a.enabled &&
+		readRuns(directory, a.id)
+			.filter((r) => r.id !== run.id)
+			.slice(0, PAUSE_AFTER - 1)
+			.filter((r) => r.status === 'failed').length ===
+			PAUSE_AFTER - 1;
+	if (paused) a.enabled = false;
 	if (run.status === 'failed')
 		store.state.automationInbox = [
 			...(store.state.automationInbox || []),
@@ -360,7 +397,9 @@ export async function runAutomation(h, a, trigger, depth = 0) {
 				id: id(),
 				automationId: a.id,
 				workspaceId: a.workspaceId,
-				title: `${a.name} failed`,
+				title: paused
+					? `${a.name} failed ${PAUSE_AFTER} times and was turned off`
+					: `${a.name} failed`,
 				body: run.error.slice(0, 600),
 				tone: 'error',
 				at: now()

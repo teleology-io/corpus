@@ -145,4 +145,31 @@ describe('runAutomation', () => {
 		expect(readRuns(directory, a.id)[0]).toMatchObject({ status: 'failed' });
 		expect(readRuns(directory, a.id)[0].error).toMatch(/timed out/i);
 	});
+
+	it('keeps one thread for every run when the thread action reuses it', async () => {
+		const a = automation({
+			then: [{ kind: 'thread', prompt: 'Look into: {output}', mode: 'assess', reuse: true }]
+		});
+		const h = host([a]);
+		await runAutomation(h, a, 'manual');
+		await runAutomation(h, a, 'manual');
+		expect(h.store.state.chats).toHaveLength(1);
+		expect(h.store.state.chats[0].turns).toHaveLength(2);
+		expect(h.store.state.chats[0].turns[1]).toMatch(/2 alerts firing/);
+	});
+
+	it('turns itself off after 3 failures in a row', async () => {
+		const a = automation({
+			check: { kind: 'command', command: 'exit 0' },
+			then: [{ kind: 'command', command: 'exit 1' }],
+			condition: { kind: 'exit0', value: '' }
+		});
+		const h = host([a]);
+		await runAutomation(h, a, 'schedule');
+		await runAutomation(h, a, 'schedule');
+		expect(a.enabled).toBe(true);
+		await runAutomation(h, a, 'schedule');
+		expect(a.enabled).toBe(false);
+		expect(h.store.state.automationInbox.at(-1)!.title).toMatch(/turned off/);
+	});
 });

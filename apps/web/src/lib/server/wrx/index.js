@@ -1142,7 +1142,8 @@ export function saveAutomation(userId, body, by = null) {
 					return {
 						kind: 'thread',
 						prompt: text(x.prompt, `${branch} thread prompt`),
-						mode: ['assess', 'implement', 'review'].includes(x.mode) ? x.mode : 'assess'
+						mode: ['assess', 'implement', 'review'].includes(x.mode) ? x.mode : 'assess',
+						reuse: !!x.reuse
 					};
 				if (x.kind === 'message') {
 					const chat = store.get('chats', x.chatId);

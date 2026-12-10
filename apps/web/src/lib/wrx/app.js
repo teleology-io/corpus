@@ -2425,7 +2425,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const body = list.length
 			? `<section class="panel run-source"><div class="panel-heading"><h3>${icon('clock')}Automations</h3></div>${list.map(row).join('')}</section>`
 			: `<div class="empty panel">${icon('clock')}<h3>No automations yet.</h3><p>Check something on a schedule, like a command's output or a question for AI, then notify yourself, run a command or hand it to an agent.</p><button data-automation-add>${icon('plus')}Add automation</button></div>`;
-		return `<div class="section-title"><div><h2>Keep watch.</h2><p>Scheduled checks in this checkout, and what to do when they find something. They run on this computer as you, in your login shell, while Corpus is running. A run missed while it was off happens once when it's back.</p></div><div class="run-title-actions"><button data-automation-add>${icon('plus')}Add automation</button></div></div>${body}`;
+		return `<div class="section-title"><div><h2>Keep watch.</h2><p>Scheduled checks in this checkout, and what to do when they find something. They run on this computer as you, in your login shell, while Corpus is running. A run missed while it was off happens once when it's back. One that fails 3 times in a row turns itself off.</p></div><div class="run-title-actions"><button data-automation-add>${icon('plus')}Add automation</button></div></div>${body}`;
 	}
 	function automationDialog(a) {
 		const chats = state.chats.filter((c) => c.workspaceId === workspaceId);
@@ -2460,7 +2460,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 							option(value, label, (has('thread')?.mode || 'assess') === value)
 						)
 						.join('')
-				)}`
+				)}<label class="check"><input type="checkbox" name="${name}-thread-reuse" ${has('thread')?.reuse ? 'checked' : ''}> Use one thread for every run <small>the agent sees earlier runs, so it can say what's new</small></label>`
 			)}${
 				chats.length
 					? box(
@@ -2513,7 +2513,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 						form.has(`${name}-thread`) && {
 							kind: 'thread',
 							prompt: body[`${name}-thread-prompt`],
-							mode: body[`${name}-thread-mode`]
+							mode: body[`${name}-thread-mode`],
+							reuse: form.has(`${name}-thread-reuse`)
 						},
 						form.has(`${name}-message`) && {
 							kind: 'message',

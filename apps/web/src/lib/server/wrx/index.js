@@ -659,7 +659,7 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				const file = url.searchParams.get('file');
 				if (file && !c.files.some((f) => f.path === file))
 					return json(404, { error: 'That file is not in this turn' });
-				return json(200, { diff: await checkpointDiff(c.root, c.from, c.to, file) });
+				return json(200, { diff: await checkpointDiff(c, file) });
 			}
 			if (route === 'commit-context')
 				return json(200, await engine.commitContext(url.searchParams.get('workspaceId')));

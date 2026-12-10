@@ -852,15 +852,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 	const chatSigs = new WeakMap();
 	// Patches of files an agent turn changed, fetched when a file is opened: text, or { error }.
 	const turnDiffs = new Map();
-	// What an agent turn changed, from the checkpoints taken when it began and ended. Each file opens
-	// its own diff in place.
+	// What an agent turn changed, from the checkpoints taken when it began and ended: the files are
+	// listed under the message, and each opens its own diff in place.
 	function turnChangesView(chat, m) {
 		const c = m.changes;
 		if (!c?.files?.length) return '';
-		const sum = (k) => c.files.reduce((n, f) => n + (f[k] || 0), 0);
 		const stat = (added, removed) =>
 			`<span class="diff-stat"><span class="added">+${added ?? '–'}</span> <span class="removed">−${removed ?? '–'}</span></span>`;
-		const count = c.files.length + (c.more || 0);
 		const files = c.files
 			.map((f) => {
 				const key = `${m.id}:changes:${f.path}`;
@@ -878,12 +876,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 										(line) =>
 											`<span class="${line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : ''}">${esc(line) || ' '}</span>`
 									)
-									.join('')}</pre>`;
+									.join('\n')}</pre>`;
 				return `<details class="review-diff-file" data-open="${esc(key)}" data-turn-file="${esc(f.path)}" data-turn-chat="${esc(chat.id)}" data-turn-message="${esc(m.id)}" ${open ? 'open' : ''}><summary><code title="${esc(f.path)}">${esc(f.path)}</code>${stat(f.added, f.removed)}</summary>${body}</details>`;
 			})
 			.join('');
-		const key = `${m.id}:changes`;
-		return `<details class="turn-changes" data-open="${esc(key)}" ${openKeys.has(key) ? 'open' : ''}><summary>${icon('code')}<b>${plural(count, 'file')} changed</b>${stat(sum('added'), sum('removed'))}</summary><div>${files}${c.more ? `<p class="muted">${plural(c.more, 'more file')} not listed.</p>` : ''}</div></details>`;
+		return `<div class="turn-changes">${files}${c.more ? `<p class="muted">${plural(c.more, 'more file')} not listed.</p>` : ''}</div>`;
 	}
 	function messageView(chat, m) {
 		let chatSig = chatSigs.get(chat);

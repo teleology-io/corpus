@@ -4896,46 +4896,10 @@ body:has(.recording-bar) .wrx .review-card.fullscreen {
 	color: var(--muted);
 }
 
-/* What an agent turn changed: a collapsed card under its message, one diff per file inside. */
+/* What an agent turn changed: its files listed under the message, each opening its own diff. */
 .wrx .turn-changes {
 	margin: 6px 0;
 	font-size: 11px;
-}
-.wrx .turn-changes > summary {
-	display: flex;
-	align-items: center;
-	gap: 7px;
-	cursor: pointer;
-	color: var(--text-secondary);
-	padding: 4px 8px;
-	border: 1px solid var(--border);
-	border-radius: 5px;
-	background: var(--background);
-	list-style: none;
-}
-.wrx .turn-changes > summary::-webkit-details-marker {
-	display: none;
-}
-.wrx .turn-changes > summary:hover {
-	color: var(--foreground);
-	border-color: var(--border-focused);
-}
-.wrx .turn-changes > summary b {
-	font-weight: 600;
-	color: var(--foreground);
-}
-.wrx .turn-changes > summary .diff-stat {
-	margin-left: auto;
-	font-variant-numeric: tabular-nums;
-}
-.wrx .turn-changes > summary .added {
-	color: var(--success);
-}
-.wrx .turn-changes > summary .removed {
-	color: var(--error);
-}
-.wrx .turn-changes > div {
-	padding-top: 6px;
 }
 .wrx .turn-changes .review-diff {
 	max-height: 50vh;

@@ -5,7 +5,8 @@
 	import { dismiss, dismissAll, toasts } from '#lib/stores/toast.svelte.js';
 
 	// Sticky toasts pile up, so they sit as a deck: the newest in front with the edges of up to two
-	// more peeking above it. Hovering or focusing the deck fans every toast out.
+	// more peeking above it. Hovering or focusing the deck fans every toast out, with Clear all
+	// under the newest so it's in reach without scrolling.
 	const GAP = 8;
 	const PEEK = 8;
 	const SHOWN = 3;
@@ -54,16 +55,6 @@
 				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) open = false;
 			}}
 		>
-			{#if open && n > 1}
-				<div class="flex justify-end pb-2">
-					<button
-						class="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted shadow-pop hover:text-ink"
-						onclick={dismissAll}
-					>
-						Clear all
-					</button>
-				</div>
-			{/if}
 			<div class="relative transition-[height] duration-200" style:height="{height}px">
 				{#each toasts as t, i (t.id)}
 					{@const k = n - 1 - i}
@@ -125,6 +116,16 @@
 					</div>
 				{/each}
 			</div>
+			{#if open && n > 1}
+				<div class="flex justify-end pt-2">
+					<button
+						class="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted shadow-pop hover:text-ink"
+						onclick={dismissAll}
+					>
+						Clear all
+					</button>
+				</div>
+			{/if}
 		</div>
 	</div>
 {/if}

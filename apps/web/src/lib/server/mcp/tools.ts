@@ -1,8 +1,12 @@
 // What Workbench agents can do in Corpus. Nothing here shares, invites or pushes, and nothing deletes
 // the human's data (forget removes only a project-memory fact).
+import { HocuspocusProvider } from '@hocuspocus/provider';
 import { eq } from 'drizzle-orm';
+import * as Y from 'yjs';
 import { z } from 'zod';
-import { db, schema } from '@corpus/db';
+import { db, env, optionalEnv, schema } from '@corpus/db';
+import type { NoteRole } from '@corpus/db/access';
+import { signToken } from '@corpus/core/crypto';
 import {
 	createEvent,
 	eventInput,
@@ -13,11 +17,11 @@ import {
 } from '../calendar.js';
 import { board, COLUMNS, conductorAllowed, createCard, LABEL, moveCard } from '../conductor.js';
 import type { Ctx } from '../ctx.js';
-import { createNote, requireNote, searchNotes } from '../notes.js';
+import { createNote, requireNote, searchNotes, updateNote } from '../notes.js';
 import { createTask, listTasks, taskInput, updateTask } from '../planner.js';
 import { CONDITIONS } from '../wrx/automations.js';
 import { agentForToken, host, knownProjects, saveAutomation, spawnThread } from '../wrx/index.js';
-import { noteDocument } from './note-doc.js';
+import { blockMarkdown, editNote, noteDocument } from './note-doc.js';
 import { memory } from './memory-tools.js';
 import { repo } from './repo-tools.js';
 import { thread } from './thread-tools.js';
@@ -28,6 +32,48 @@ export interface AgentCtx extends Ctx {
 }
 
 const tool = define<AgentCtx>();
+
+/**
+ * Opens a note through the collab server, the same way the editor does, so edits merge with
+ * anyone who has it open and the collab server saves them. Writing the database directly would be
+ * overwritten by the copy the collab server keeps in memory while the note is open.
+ */
+async function liveNote<T>(ctx: AgentCtx, noteId: string, role: NoteRole, use: (doc: Y.Doc) => T) {
+	const doc = new Y.Doc();
+	const provider = new HocuspocusProvider({
+		url: optionalEnv('PUBLIC_COLLAB_URL') ?? 'ws://localhost:1234',
+		name: `note:${noteId}`,
+		document: doc,
+		token: signToken(
+			{ sub: ctx.userId, name: ctx.user.name, note: noteId, role },
+			env('BETTER_AUTH_SECRET', 'dev-secret-change-me-dev-secret-change-me'),
+			60
+		)
+	});
+	const settled = (event: 'synced' | 'unsyncedChanges') =>
+		new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(
+				() => reject(new Error('The notes server did not answer. Is the collab server running?')),
+				10_000
+			);
+			const done = () => (clearTimeout(timer), resolve());
+			if (event === 'synced') provider.on('synced', done);
+			else provider.on('unsyncedChanges', ({ number }: { number: number }) => number || done());
+			provider.on(
+				'authenticationFailed',
+				() => (clearTimeout(timer), reject(new Error('No access to this note')))
+			);
+		});
+	try {
+		await settled('synced');
+		const result = use(doc);
+		if (provider.hasUnsyncedChanges) await settled('unsyncedChanges');
+		return result;
+	} finally {
+		provider.destroy();
+		doc.destroy();
+	}
+}
 const when = z.iso.datetime({ offset: true });
 
 // No attendees (that invites people) and no note linking; colour and timezone get defaults.
@@ -130,12 +176,38 @@ const base: Tool<AgentCtx>[] = [
 	}),
 	tool({
 		name: 'read_note',
-		description: "Read a note's plain text.",
+		description: 'Read a note as Markdown. Mentions show as plain @name text.',
 		write: false,
 		input: z.object({ noteId: z.uuid() }),
 		run: async (ctx, i) => {
-			const { note } = await requireNote(ctx, i.noteId);
-			return { title: note.title, text: note.contentText };
+			const { note, role } = await requireNote(ctx, i.noteId);
+			const markdown = await liveNote(ctx, i.noteId, role, (doc) =>
+				doc
+					.getXmlFragment('default')
+					.toArray()
+					.map((el) => blockMarkdown(el as Y.XmlElement))
+					.join('\n\n')
+			).catch(() => note.contentText);
+			return { title: note.title, markdown };
+		}
+	}),
+	tool({
+		name: 'update_note',
+		description:
+			'Edit a note. `replace` makes the body match `markdown`: send the whole note as read_note returned it, with your changes; blocks you leave unchanged keep their mentions and formatting. `append` adds `markdown` at the end. Read the note first; never create a new note to change an existing one.',
+		write: true,
+		input: z.object({
+			noteId: z.uuid(),
+			title: z.string().trim().min(1).max(300).optional(),
+			markdown: z.string().max(100_000).optional(),
+			mode: z.enum(['replace', 'append']).default('replace')
+		}),
+		run: async (ctx, i) => {
+			await requireNote(ctx, i.noteId, 'edit');
+			if (i.markdown !== undefined)
+				await liveNote(ctx, i.noteId, 'edit', (doc) => editNote(doc, i.markdown!, i.mode));
+			if (i.title) await updateNote(ctx, i.noteId, { title: i.title });
+			return { noteId: i.noteId, href: `/notes/${i.noteId}` };
 		}
 	}),
 	tool({

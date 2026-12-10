@@ -9,7 +9,9 @@ import { getSchema } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
-import { noteDocument } from '../../src/lib/server/mcp/note-doc.js';
+import { blockMarkdown, editNote, noteDocument } from '../../src/lib/server/mcp/note-doc.js';
+import { TableKit } from '@tiptap/extension-table';
+import Image from '@tiptap/extension-image';
 import { handleMessage, tool } from '../../src/lib/server/mcp/protocol.js';
 import { agentArgs, Engine, parseMcpList, Store } from '../../src/lib/server/wrx/core.js';
 
@@ -173,5 +175,48 @@ describe('notes from Markdown', () => {
 		// Text after a link or code run carries none of its marks.
 		expect(json).toContain('{"type":"text","text":" bad end"}');
 		expect(contentText).toContain('a < b');
+	});
+});
+
+describe('editing notes from Markdown', () => {
+	const schema = getSchema([
+		StarterKit.configure({ undoRedo: false }),
+		TaskList,
+		TaskItem.configure({ nested: true }),
+		TableKit,
+		Image
+	]);
+	const open = (md: string) => {
+		const doc = new Y.Doc();
+		Y.applyUpdate(doc, noteDocument(md).ydoc);
+		return doc;
+	};
+	const markdown = (doc: Y.Doc) =>
+		doc
+			.getXmlFragment('default')
+			.toArray()
+			.map((el) => blockMarkdown(el as Y.XmlElement))
+			.join('\n\n');
+
+	it('round-trips what it reads', () => {
+		const md =
+			'# Plan\n\nSome **bold** and *it* `code` [x](https://e.com)\n\n- one\n  - nested\n- two\n\n3. third\n4. fourth\n\n- [ ] todo\n- [x] done\n\n> quote\n\n```ts\nconst a = 1;\n```\n\n---\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n![pic](https://e.com/p.png)';
+		const doc = open(md);
+		expect(markdown(doc)).toBe(md);
+		yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment('default'), schema).check();
+	});
+
+	it('replaces only the blocks that changed', () => {
+		const doc = open('# Title\n\nkeep me\n\nold line\n\ntail');
+		const frag = doc.getXmlFragment('default');
+		const kept = frag.get(1);
+		editNote(doc, '# Title\n\nkeep me\n\nnew line\n\nadded\n\ntail', 'replace');
+		expect(markdown(doc)).toBe('# Title\n\nkeep me\n\nnew line\n\nadded\n\ntail');
+		// The unchanged block is the same Yjs node, so its marks, mentions and carets survive.
+		expect(frag.get(1)).toBe(kept);
+		editNote(doc, '- more', 'append');
+		expect(markdown(doc)).toBe('# Title\n\nkeep me\n\nnew line\n\nadded\n\ntail\n\n- more');
+		editNote(doc, '', 'replace');
+		expect(frag.length).toBe(0);
 	});
 });

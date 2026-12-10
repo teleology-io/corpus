@@ -2399,11 +2399,16 @@ html.dark .wrx .terminal-slot {
 	white-space: nowrap;
 }
 .wrx .roster {
+	flex: 1;
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
 	justify-content: flex-end;
+}
+/* Pushes the filter and full screen buttons to the right edge. */
+.wrx .roster-gap {
+	flex: 1;
 }
 .wrx .member {
 	min-height: 29px;

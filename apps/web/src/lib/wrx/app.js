@@ -513,8 +513,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		['run', 'terminal', 'Run'],
 		['runtime', 'box', 'Environment']
 	];
-	// A project that's a plain folder, not a Git repository, keeps to agents and files.
-	const FOLDER_TABS = new Set(['overview', 'agents', 'files', 'automations']);
+	// A project that's a plain folder, not a Git repository, has no branches, changes or reviews.
+	const FOLDER_TABS = new Set(['overview', 'agents', 'files', 'automations', 'run']);
 	function shownTabs(p) {
 		const shown = p?.folder ? TABS.filter(([id]) => FOLDER_TABS.has(id)) : TABS;
 		// A link, a saved tab or an overview button can name a tab this project doesn't show.

@@ -2882,16 +2882,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 	const openFindings = (r) =>
 		r.findings.filter((f) => !f.dropped && f.outcome !== 'dismissed' && f.outcome !== 'posted');
 	/** Approve, post and where it went: the same whichever tab is showing. */
-	function reviewFooter(itemId, liveHead, r, headMoved) {
+	function reviewFooter(itemId, liveHead, r, headMoved, liveApproval) {
 		const done = r && r.status !== 'running';
 		const canPost = done && !r.postedUrl && !headMoved && openFindings(r).length > 0;
 		// Approving works at any point; it's hidden only once this commit is approved.
-		const approved =
-			(r?.approvedUrl && !headMoved) || (liveHead && approvedHeads.get(itemId) === liveHead);
+		const approvedLink = liveApproval || (!headMoved && r?.approvedUrl);
+		const approved = approvedLink || (liveHead && approvedHeads.get(itemId) === liveHead);
 		const links = [
-			r?.approvedUrl &&
-				!headMoved &&
-				`<a href="${esc(r.approvedUrl)}" target="_blank" rel="noreferrer">Approved on GitHub</a>`,
+			approvedLink &&
+				`<a href="${esc(approvedLink)}" target="_blank" rel="noreferrer">Approved on GitHub</a>`,
 			done &&
 				r.postedUrl &&
 				r.postedUrl !== r.approvedUrl &&
@@ -3211,54 +3210,69 @@ export function mountWrx(root, { onSidebar } = {}) {
 		// The server runs up to 3 reviews at once (pr-review/service.ts MAX_CONCURRENT).
 		const full = externalReviews.filter((x) => x.review?.status === 'running').length >= 3;
 		const cards = externalReviews
-			.map(({ id: itemId, title, subtitle, url, author, requestCleared, headSha, review: r }) => {
-				// The PR's live head against the reviewed one: a push means fixes may be waiting.
-				const headMoved = !!(
-					r &&
-					headSha &&
-					[...APPROVABLE, 'stale'].includes(r.status) &&
-					r.headSha !== headSha
-				);
-				const [label, color] = !r
-					? ['Not reviewed', '']
-					: headMoved
-						? ['New commits', 'amber']
-						: r.approvedUrl
-							? ['Approved', 'green']
-							: (REVIEW_STATES[r.status] ?? [r.status, 'red']);
-				const start =
-					r?.status === 'running'
-						? `<button data-review-cancel="${esc(r.id)}">Stop</button>`
-						: `<button ${full ? 'disabled title="3 reviews are running. Start another when one finishes."' : ''} ${headMoved ? 'class="primary"' : ''} data-review-start="${esc(itemId)}">${r ? 'Re-review' : 'Review'}</button>`;
-				const maxed = reviewFullscreen === itemId;
-				const expanded = reviewOpen.has(itemId) || maxed;
-				const current = reviewTab.get(itemId) ?? 'reviews';
-				if (expanded && current === 'changes') {
-					const want = headSha ?? r?.headSha ?? '';
-					const have = reviewDiffs.get(itemId);
-					if (!have || (have.headSha !== want && !have.loading))
-						queueMicrotask(() => loadReviewDiff(itemId, want));
+			.map(
+				({
+					id: itemId,
+					title,
+					subtitle,
+					url,
+					author,
+					requestCleared,
+					headSha,
+					approvedUrl,
+					review: r
+				}) => {
+					// The PR's live head against the reviewed one: a push means fixes may be waiting.
+					const headMoved = !!(
+						r &&
+						headSha &&
+						[...APPROVABLE, 'stale'].includes(r.status) &&
+						r.headSha !== headSha
+					);
+					// Your approval of the live head, read from GitHub, beats a review left on an older commit.
+					const [label, color] = approvedUrl
+						? ['Approved', 'green']
+						: !r
+							? ['Not reviewed', '']
+							: headMoved
+								? ['New commits', 'amber']
+								: r.approvedUrl
+									? ['Approved', 'green']
+									: (REVIEW_STATES[r.status] ?? [r.status, 'red']);
+					const start =
+						r?.status === 'running'
+							? `<button data-review-cancel="${esc(r.id)}">Stop</button>`
+							: `<button ${full ? 'disabled title="3 reviews are running. Start another when one finishes."' : ''} ${headMoved && !approvedUrl ? 'class="primary"' : ''} data-review-start="${esc(itemId)}">${r ? 'Re-review' : 'Review'}</button>`;
+					const maxed = reviewFullscreen === itemId;
+					const expanded = reviewOpen.has(itemId) || maxed;
+					const current = reviewTab.get(itemId) ?? 'reviews';
+					if (expanded && current === 'changes') {
+						const want = headSha ?? r?.headSha ?? '';
+						const have = reviewDiffs.get(itemId);
+						if (!have || (have.headSha !== want && !have.loading))
+							queueMicrotask(() => loadReviewDiff(itemId, want));
+					}
+					const tabs = [
+						['reviews', 'Reviews'],
+						['changes', 'Changes']
+					]
+						.map(
+							([id, name]) =>
+								`<button class="${current === id ? 'active' : ''}" data-review-tab="${id}" data-item="${esc(itemId)}">${name}</button>`
+						)
+						.join('');
+					const content =
+						current === 'changes'
+							? reviewDiffView(itemId, r)
+							: r
+								? reviewBody(r, headMoved)
+								: '<p class="review-note">Not reviewed yet. Hit Review to start one.</p>';
+					const body = expanded
+						? `<div class="review-card-body"><div class="tabs review-tabs">${tabs}</div><div class="review-tab-content">${content}</div>${reviewFooter(itemId, headSha, r, headMoved, approvedUrl)}</div>`
+						: '';
+					return `<section class="panel review-card ${expanded ? 'open' : ''}${maxed ? ' fullscreen' : ''}"><div class="review-card-head" data-review-head="${esc(itemId)}" tabindex="0" aria-expanded="${expanded}"><div><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(title)}</a><small>${esc(subtitle || '')}${author ? ` · ${esc(author)}` : ''}${requestCleared ? ' · review request cleared' : ''}</small></div><div class="review-card-actions">${badge(label, color)}${start}<button class="square" data-review-fullscreen="${esc(itemId)}" aria-label="${maxed ? 'Minimize review' : 'Expand review to full screen'}" aria-pressed="${maxed}" title="${maxed ? 'Return to normal view' : 'Full screen'}">${icon(maxed ? 'minimize' : 'expand')}</button></div></div>${body}</section>`;
 				}
-				const tabs = [
-					['reviews', 'Reviews'],
-					['changes', 'Changes']
-				]
-					.map(
-						([id, name]) =>
-							`<button class="${current === id ? 'active' : ''}" data-review-tab="${id}" data-item="${esc(itemId)}">${name}</button>`
-					)
-					.join('');
-				const content =
-					current === 'changes'
-						? reviewDiffView(itemId, r)
-						: r
-							? reviewBody(r, headMoved)
-							: '<p class="review-note">Not reviewed yet. Hit Review to start one.</p>';
-				const body = expanded
-					? `<div class="review-card-body"><div class="tabs review-tabs">${tabs}</div><div class="review-tab-content">${content}</div>${reviewFooter(itemId, headSha, r, headMoved)}</div>`
-					: '';
-				return `<section class="panel review-card ${expanded ? 'open' : ''}${maxed ? ' fullscreen' : ''}"><div class="review-card-head" data-review-head="${esc(itemId)}" tabindex="0" aria-expanded="${expanded}"><div><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(title)}</a><small>${esc(subtitle || '')}${author ? ` · ${esc(author)}` : ''}${requestCleared ? ' · review request cleared' : ''}</small></div><div class="review-card-actions">${badge(label, color)}${start}<button class="square" data-review-fullscreen="${esc(itemId)}" aria-label="${maxed ? 'Minimize review' : 'Expand review to full screen'}" aria-pressed="${maxed}" title="${maxed ? 'Return to normal view' : 'Full screen'}">${icon(maxed ? 'minimize' : 'expand')}</button></div></div>${body}</section>`;
-			})
+			)
 			.join('');
 		return `<div class="section-title"><div><h2>External reviews</h2><p>A first pass on other people's pull requests, private until you post it. It doesn't replace your review.</p></div><button data-action="review-settings">Reviewers</button></div>${externalReviewsError ? `<p class="review-warning">${esc(externalReviewsError)}</p>` : ''}${cards || `<div class="empty">${icon('branch')}<h3>Nothing waiting on you.</h3><p>Open pull requests that request your review appear here. Connect GitHub under Integrations if you haven't.</p></div>`}`;
 	}

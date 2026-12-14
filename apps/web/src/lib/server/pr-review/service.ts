@@ -252,6 +252,8 @@ export async function listExternalReviews(userId: string) {
 					requestCleared: !!resolvedAt,
 					/** The PR's head now, when GitHub answered. Differs from the review's after a push. */
 					headSha: heads[externalId]?.headSha ?? null,
+					/** Your approval of that head on GitHub, made here or on GitHub itself. */
+					approvedUrl: heads[externalId]?.approvedUrl ?? null,
 					review: latest ? withProgress(latest) : null
 				};
 			})
@@ -646,6 +648,8 @@ export async function approveExternalPr(userId: string, itemId: string) {
 		body: built.ids.length ? built.body : '',
 		comments: built.comments
 	});
+	// The cached heads still say "not approved"; the card reads approvals from them.
+	headsCache.delete(userId);
 	// Recorded on the review of this commit when there is one, so the card shows it as approved.
 	if (onHead) {
 		const posted = new Set(built.ids);

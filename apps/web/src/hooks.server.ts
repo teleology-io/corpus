@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import type { Handle } from '@sveltejs/kit/hooks';
+import type { Handle, ServerInit } from '@sveltejs/kit/hooks';
 import { sequence } from '@sveltejs/kit/hooks';
 import { building } from '$app/env';
 import { auth, resolveWorkspace } from '@corpus/auth';
@@ -97,3 +97,16 @@ const guard: Handle = async ({ event, resolve }) => {
 };
 
 export const handle = sequence(authHandle, guard);
+
+// Load Workbench at startup so its automation timer runs without anyone opening a page.
+// adapter-node calls this when the server starts; `vite dev` calls it on the first request,
+// which the warm-up request in vite.config.ts sends right after the dev server starts listening.
+export const init: ServerInit = async () => {
+	if (building) return;
+	// A Workbench failure must not break the hooks (and so every page); it loads again on its first use.
+	try {
+		await import('#lib/server/wrx/index.js');
+	} catch (error) {
+		console.warn('[corpus] could not start Workbench automations:', error);
+	}
+};

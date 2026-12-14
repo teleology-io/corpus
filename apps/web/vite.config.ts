@@ -32,6 +32,23 @@ export default defineConfig({
 		noExternal: ['date-fns']
 	},
 	plugins: [
+		{
+			// `vite dev` runs the server hooks' init (which starts Workbench automations) only on the
+			// first request, so send one as soon as the server listens. A 401 is fine: init has run.
+			name: 'corpus-start-on-listen',
+			apply: 'serve',
+			configureServer(server) {
+				server.httpServer?.once('listening', () => {
+					const address = server.httpServer?.address();
+					const port = typeof address === 'object' && address ? address.port : lan.port;
+					setTimeout(() => {
+						fetch(`http://localhost:${port}/api/wrx/state`).catch((error) =>
+							console.warn('[corpus] startup request failed:', error.message)
+						);
+					}, 500);
+				});
+			}
+		},
 		tailwindcss(),
 		sveltekit({
 			compilerOptions: {

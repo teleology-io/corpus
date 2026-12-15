@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { parseAcpAgents } from './acp.js';
+import { AGENTS, agentStatus, testAgent } from './agent-setup.js';
 import { checkpointDiff } from './checkpoints.js';
 import { chooseDirectory, listDirectories } from './directories.js';
 import { listDirectory, readFilePreview, saveFile, searchFiles, serveRaw } from './files.js';
@@ -45,6 +46,8 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 // Survives Vite HMR re-imports in dev so running agents and SSE clients aren't orphaned.
 const hosts = (globalThis.__wrxHosts ??= new Map());
+// The terminal Settings → Set up agents installs and signs in with; it isn't a workspace's.
+const SETUP_TERMINAL = 'agent-setup';
 
 function lockDirectory(directory) {
 	const lock = path.join(directory, 'server.lock');
@@ -568,6 +571,7 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 						url.searchParams.get('message')
 					),
 					tools: await tools(),
+					agents: await agentStatus(),
 					machine,
 					remote
 				});
@@ -673,9 +677,14 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				return json(200, { runs: readRuns(hosts.get(userId).directory, a.id) });
 			}
 			if (route === 'events') return events(hosts.get(userId), request);
+			if (route === 'agents') return json(200, await agentStatus(true));
 			if (route === 'terminal-stream') {
-				const w = store.get('workspaces', url.searchParams.get('workspaceId'));
-				return terminalEvents(hosts.get(userId), w.id, request);
+				const id = url.searchParams.get('workspaceId');
+				return terminalEvents(
+					hosts.get(userId),
+					id === SETUP_TERMINAL ? id : store.get('workspaces', id).id,
+					request
+				);
 			}
 		}
 		if (request.method !== 'POST') return json(404, { error: 'Route not found' });
@@ -706,6 +715,20 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				result = engine.databaseAction(body.workspaceId, body.action, body.snapshot);
 				break;
 			case 'terminal-open': {
+				if (body.workspaceId === SETUP_TERMINAL) {
+					// Runs one install or sign-in command from AGENTS, never one the browser sent.
+					const agent = AGENTS.find((a) => a.id === body.agent);
+					if (!agent || !['install', 'login'].includes(body.step))
+						throw new Error('Unknown setup step');
+					result = await terminals.open(SETUP_TERMINAL, {
+						cwd: os.homedir(),
+						env: agentEnv(),
+						cols: body.cols,
+						rows: body.rows,
+						command: agent[body.step]
+					});
+					break;
+				}
 				const w = store.get('workspaces', body.workspaceId);
 				if (!fs.statSync(w.path, { throwIfNoEntry: false })?.isDirectory())
 					throw new Error(`This checkout is missing: ${w.path}`);
@@ -752,6 +775,13 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 				store.state.acpAgents = parseAcpAgents(body.agents);
 				engine.changed();
 				result = { agents: store.state.acpAgents };
+				break;
+			case 'agent-test':
+				// A preset by id, or `acp:<id>` for an agent in Settings → ACP agents.
+				result = await testAgent(
+					body.agent,
+					store.state.acpAgents?.find((a) => `acp:${a.id}` === body.agent)?.command
+				);
 				break;
 			case 'memory':
 				result = engine.memoryAction(body.workspaceId, body.action, body.factId, body.value);
@@ -936,7 +966,11 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 		}
 		// A removed workspace (or project) takes its terminal with it.
 		for (const workspaceId of terminals.sessions.keys())
-			if (!store.state.workspaces.some((w) => w.id === workspaceId)) terminals.close(workspaceId);
+			if (
+				workspaceId !== SETUP_TERMINAL &&
+				!store.state.workspaces.some((w) => w.id === workspaceId)
+			)
+				terminals.close(workspaceId);
 		return json(200, result);
 	} catch (error) {
 		return json(400, { error: error.message });

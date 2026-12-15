@@ -4931,3 +4931,45 @@ body:has(.recording-bar) .wrx .review-card.fullscreen {
 .wrx .turn-changes .review-diff {
 	max-height: 50vh;
 }
+
+/* Agent setup: one row per agent, with its status and next step, and the terminal that runs it. */
+.wrx dialog:has(#agent-cards) {
+	width: min(760px, 95vw);
+}
+.wrx .agent-setup-row .agent-by {
+	display: inline;
+	margin-left: 6px;
+}
+.wrx .agent-setup-actions {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 8px;
+}
+.wrx .agent-setup-note:empty {
+	display: none;
+}
+.wrx #setup-terminal {
+	margin: 10px 0 0;
+}
+.wrx #setup-terminal .terminal-slot {
+	height: min(320px, 45dvh);
+}
+@media (max-width: 640px) {
+	.wrx .agent-setup-row {
+		flex-direction: column;
+		align-items: flex-start;
+	}
+	.wrx .agent-setup-actions {
+		flex-wrap: wrap;
+	}
+}
+.wrx .welcome-setup {
+	margin-top: 27px;
+	display: flex;
+	gap: 10px;
+	align-items: center;
+}
+.wrx .welcome-setup .large {
+	margin-top: 0;
+}

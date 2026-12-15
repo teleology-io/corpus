@@ -16,6 +16,10 @@ help: ## Show targets
 		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
 dev: setup ## Install, configure, start services, migrate, run all apps
+	@echo ""
+	@echo "  Corpus is starting: open http://localhost:2222/workbench"
+	@echo "  The first time, Workbench walks you through installing and signing in to an AI agent."
+	@echo ""
 	$(if $(filter conductor,$(MAKECMDGOALS)),CONDUCTOR=1 )pnpm dev
 
 # `make dev conductor`: dev with the hidden Conductor board on. (Make can't take `--conductor`;

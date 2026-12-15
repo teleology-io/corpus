@@ -51,17 +51,28 @@ export class Terminals {
 	has(workspaceId) {
 		return this.sessions.has(workspaceId);
 	}
-	// Opening a workspace's terminal again attaches to the shell that's already there.
-	async open(workspaceId, { cwd, env, cols, rows }) {
+	// Opening a workspace's terminal again attaches to the shell that's already there. With `command`
+	// (agent setup), the shell runs just that and exits, replacing any shell already open under the id.
+	async open(workspaceId, { cwd, env, cols, rows, command }) {
 		const pty = await this.load();
 		const existing = this.sessions.get(workspaceId);
-		if (existing) {
+		if (existing && command) {
+			this.close(workspaceId);
+			this.sessions.delete(workspaceId);
+		} else if (existing) {
 			this.resize(workspaceId, cols, rows);
 			return { created: false };
 		}
 		const windows = process.platform === 'win32';
 		const shell = windows ? 'powershell.exe' : env.SHELL || process.env.SHELL || '/bin/sh';
-		const proc = pty.spawn(shell, windows ? [] : ['-l'], {
+		const args = command
+			? windows
+				? ['-Command', command]
+				: ['-lc', command]
+			: windows
+				? []
+				: ['-l'];
+		const proc = pty.spawn(shell, args, {
 			name: 'xterm-256color',
 			cols: size(cols, 80),
 			rows: size(rows, 24),

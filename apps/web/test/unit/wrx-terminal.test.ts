@@ -43,6 +43,20 @@ const fakePty = () => {
 };
 
 describe('Terminals', () => {
+	it('runs one setup command in place of the shell already open under the id', async () => {
+		const { spawned, terminals } = fakePty();
+		const env = { SHELL: '/bin/zsh' };
+		await terminals.open('agent-setup', { cwd: '/home', env, cols: 80, rows: 24, command: 'a' });
+		expect(spawned[0]).toMatchObject({ file: '/bin/zsh', args: ['-lc', 'a'] });
+		expect(
+			await terminals.open('agent-setup', { cwd: '/home', env, cols: 80, rows: 24, command: 'b' })
+		).toEqual({ created: true });
+		expect(spawned[0].killed).toBe(true);
+		expect(spawned[1].args).toEqual(['-lc', 'b']);
+		// The old command exiting late doesn't drop the new one.
+		spawned[0].exit(0);
+		expect(terminals.has('agent-setup')).toBe(true);
+	});
 	it('starts one login shell per workspace in its checkout, and reattaches', async () => {
 		const { spawned, terminals } = fakePty();
 		const env = { SHELL: '/bin/zsh', PORT: '20000' };

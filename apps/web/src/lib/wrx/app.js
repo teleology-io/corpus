@@ -3911,7 +3911,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const d = $('#dialog');
 		d.innerHTML = `<form id="modal-form"><div class="modal-title"><h2>${title}</h2><button type="button" class="square" data-close aria-label="Close">×</button></div><p>${description}</p>${fields}<div id="modal-error" class="error" role="alert"></div><div class="modal-footer"><button type="button" data-close>Cancel</button><button class="primary">${submit}${icon('arrow')}</button></div></form>`;
 		if (!d.open) d.showModal();
-		d.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => d.close()));
 		$('#modal-form').onsubmit = async (event) => {
 			event.preventDefault();
 			const button = event.submitter;
@@ -4017,7 +4016,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 					.join('')
 			)}<label class="check"><input type="checkbox" name="projectWide" checked> Project-wide <small>every worktree of this project sees it</small></label><div class="actions"><button type="button" data-memory="add">${icon('plus')}Add fact</button></div></fieldset>${facts.length ? `<ul class="memory-list">${facts.map(row).join('')}</ul>` : '<p class="memory-empty">Nothing remembered yet. Add a fact above, or ask an agent to remember something.</p>'}<div class="error" role="alert">${esc(error)}</div><div class="modal-footer">${facts.length ? '<button type="button" class="danger" data-memory="delete-all">Delete all…</button>' : ''}<button type="button" data-close>Close</button></div></form>`;
 			if (!d.open) d.showModal();
-			d.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => d.close()));
 			$('#memory-form').onsubmit = (event) => event.preventDefault();
 			$('#memory-form').onclick = async (event) => {
 				const b = event.target.closest('[data-memory]');
@@ -4487,7 +4485,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 			const d = $('#dialog');
 			d.innerHTML = `<div class="modal-title"><h2>Environments</h2><button class="square" data-close aria-label="Close">×</button></div><p>Managed Colima dependency VMs across all projects.</p>${state.environments.map((e) => `<div class="connection-row"><div><b>${esc(e.name)}</b><small>${esc(e.profile)} · ${e.scope}</small></div>${badge(e.busy ? 'Working' : e.status)}${state.workspaces.some((w) => w.environmentId === e.id) ? '' : `<button class="square" data-delete-environment="${e.id}" title="Delete environment" aria-label="Delete environment ${esc(e.name)}">${icon('trash')}</button>`}</div>`).join('') || '<p>No environments yet. Attach one from a workspace.</p>'}`;
 			if (!d.open) d.showModal();
-			d.querySelector('[data-close]').onclick = () => d.close();
 			d.querySelectorAll('[data-delete-environment]').forEach(
 				(b) =>
 					(b.onclick = () => {
@@ -4516,7 +4513,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 					''
 				)}<p>Set up agents installs Claude Code, Codex and ACP agents, signs in and tests each one.</p>`;
 			d.showModal();
-			d.querySelector('[data-close]').onclick = () => d.close();
 			d.querySelector('#setting-acp-save').onclick = async () => {
 				try {
 					state.acpAgents = (
@@ -4563,21 +4559,39 @@ export function mountWrx(root, { onSidebar } = {}) {
 			toast('Workspace path copied');
 		}
 	};
+	// Every dialog closes on its × (any [data-close]) or a click on the backdrop. The dialog's own
+	// padding is also event.target === d, so test the pointer against its box instead. Both press
+	// and release must land outside, so selecting text in a field and letting go outside keeps it.
+	for (const d of root.querySelectorAll('#dialog, #switcher, #conversations, #files-drawer')) {
+		const outside = (event) => {
+			const r = d.getBoundingClientRect();
+			return (
+				event.clientX < r.left ||
+				event.clientX > r.right ||
+				event.clientY < r.top ||
+				event.clientY > r.bottom
+			);
+		};
+		let pressedOutside = false;
+		on(d, 'pointerdown', (event) => (pressedOutside = event.target === d && outside(event)));
+		on(d, 'click', (event) => {
+			const fromBackdrop = pressedOutside && event.target === d && outside(event);
+			pressedOutside = false;
+			if (fromBackdrop || event.target.closest('[data-close]')) d.close();
+		});
+	}
 	// The sheet closes (restoring focus to its trigger) before the root handler runs the chosen
 	// workspace or action, so follow-up dialogs open on their own. Esc closes it natively.
 	on($('#switcher'), 'click', (event) => {
-		const d = $('#switcher');
-		if (event.target === d || event.target.closest('[data-action], [data-workspace]')) d.close();
+		if (event.target.closest('[data-action], [data-workspace]')) $('#switcher').close();
 	});
 	// Picking or starting a conversation closes the drawer; deleting one keeps it open.
 	on($('#conversations'), 'click', (event) => {
-		const d = $('#conversations');
-		if (event.target === d || event.target.closest('[data-action], [data-chat]')) d.close();
+		if (event.target.closest('[data-action], [data-chat]')) $('#conversations').close();
 	});
 	// Opening a file closes the files drawer; expanding a folder or searching keeps it open.
 	on($('#files-drawer'), 'click', (event) => {
-		const d = $('#files-drawer');
-		if (event.target === d || event.target.closest('[data-action], [data-file]')) d.close();
+		if (event.target.closest('[data-action], [data-file]')) $('#files-drawer').close();
 	});
 	on(root, 'keydown', (event) => {
 		if (event.target.id !== 'file-comment-text') return;
@@ -5185,7 +5199,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 				browse(dir).catch((e) => {
 					$('#folder-error').textContent = e.message;
 				});
-			d.querySelectorAll('[data-close]').forEach((button) => (button.onclick = () => d.close()));
 			d.querySelectorAll('[data-folder]').forEach(
 				(button) => (button.onclick = () => navigate(button.dataset.folder))
 			);
@@ -5214,7 +5227,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 		} catch {}
 		d.innerHTML = `<div class="modal-title"><h2>Your computers</h2><button class="square" data-close aria-label="Close">×</button></div><p>Working on <b>${esc(info.machine.name)}</b>. Every action runs on the computer serving Corpus.</p><div class="network-status">${badge(info.urls.length ? 'Reachable on the network' : 'Local access only', info.urls.length ? 'green' : '')}${info.urls.length ? `<p>Open one of these addresses on your other laptop and sign in to Corpus:</p>${info.urls.map((url) => `<div class="host-url"><code>${esc(url)}</code><button data-copy="${esc(url)}">Copy</button></div>`).join('')}<small>Only reachable if Corpus listens on the network (for example <code>vite dev --host</code>).</small>` : ''}</div><h3>Connect to another computer</h3><form id="computer-form"><label>Corpus address<input name="url" placeholder="https://192.168.1.20:2222" required type="url"></label><button class="primary">Connect ${icon('arrow')}</button><div class="error" id="computer-error" role="alert"></div></form>${saved.length ? `<div class="saved-computers">${saved.map((url) => `<button data-connect="${esc(url)}">${icon('terminal')}${esc(url)}</button>`).join('')}</div>` : ''}`;
 		if (!d.open) d.showModal();
-		d.querySelector('[data-close]').onclick = () => d.close();
 		async function copy(text) {
 			try {
 				await navigator.clipboard.writeText(text);

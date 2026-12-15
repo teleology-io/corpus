@@ -83,16 +83,16 @@ async function signedIn(agent, env) {
 	return null;
 }
 
-// The state route calls this on every refresh, so it never waits once a value is cached: a stale one
-// is returned at once and rechecked in the background. Status commands can take seconds.
+// Status commands take seconds and sign-in rarely changes, so the state route checks once and then
+// reads the saved result. Only Set up agents rechecks (`fresh`): when it opens and after each step.
 export async function agentStatus(fresh = false) {
-	if (!fresh && cache) {
-		if (Date.now() - cache.at >= 30000) checking ??= checkAgents().finally(() => (checking = null));
-		return cache.value;
-	}
+	if (!fresh && cache) return cache;
 	checking ??= checkAgents().finally(() => (checking = null));
 	return checking;
 }
+
+// Start the one check when the server loads this, so the first page load doesn't wait on it.
+agentStatus().catch(() => {});
 
 async function checkAgents() {
 	const env = agentEnv();
@@ -113,7 +113,7 @@ async function checkAgents() {
 			};
 		})
 	);
-	cache = { at: Date.now(), value };
+	cache = value;
 	return value;
 }
 
@@ -196,6 +196,5 @@ export async function testAgent(id, acpCommand) {
 	result.at = new Date().toISOString();
 	result.seconds = Math.round((Date.now() - started) / 1000);
 	if (agent) tests.set(agent.id, result);
-	cache = null;
 	return result;
 }

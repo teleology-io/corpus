@@ -55,6 +55,7 @@ export const AGENTS = [
 // Latest test per agent id, kept until the server restarts.
 const tests = new Map();
 let cache = null;
+let checking = null;
 
 // `loggedIn` is true, false, or null when this CLI can't say (the test tells).
 async function signedIn(agent, env) {
@@ -82,8 +83,18 @@ async function signedIn(agent, env) {
 	return null;
 }
 
+// The state route calls this on every refresh, so it never waits once a value is cached: a stale one
+// is returned at once and rechecked in the background. Status commands can take seconds.
 export async function agentStatus(fresh = false) {
-	if (!fresh && cache && Date.now() - cache.at < 30000) return cache.value;
+	if (!fresh && cache) {
+		if (Date.now() - cache.at >= 30000) checking ??= checkAgents().finally(() => (checking = null));
+		return cache.value;
+	}
+	checking ??= checkAgents().finally(() => (checking = null));
+	return checking;
+}
+
+async function checkAgents() {
 	const env = agentEnv();
 	const value = await Promise.all(
 		AGENTS.map(async (agent) => {

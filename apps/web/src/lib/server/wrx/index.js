@@ -561,7 +561,9 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			}
 			if (route === 'mcp-servers')
 				return json(200, await engine.mcpServers(url.searchParams.get('chatId')));
-			if (route === 'state')
+			if (route === 'state') {
+				// Await these first so the snapshot below is taken when the response is sent, not before.
+				const [toolList, agents] = await Promise.all([tools(), agentStatus()]);
 				return json(200, {
 					...store.state,
 					chats: clientChats(
@@ -570,11 +572,12 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 						Number(url.searchParams.get('limit')) || undefined,
 						url.searchParams.get('message')
 					),
-					tools: await tools(),
-					agents: await agentStatus(),
+					tools: toolList,
+					agents,
 					machine,
 					remote
 				});
+			}
 			if (route === 'network')
 				return json(200, {
 					machine,

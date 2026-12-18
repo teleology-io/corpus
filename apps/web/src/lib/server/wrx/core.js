@@ -554,6 +554,11 @@ export function agentArgs(agent, images = [], dirs = [], mcpUrl = null) {
 	// Servers from the human's own CLI account, switched on with /mcp. Workbench can't tell their reads
 	// from their writes, so only agents that may write get them.
 	const external = Engine.writes(agent) ? (agent.mcp ?? []).filter(mcpNameOk[agent.provider]) : [];
+	const sandbox = agent.fullAccess
+		? 'danger-full-access'
+		: agent.mode === 'implement'
+			? 'workspace-write'
+			: 'read-only';
 	if (agent.provider === 'codex')
 		return [
 			'exec',
@@ -568,15 +573,21 @@ export function agentArgs(agent, images = [], dirs = [], mcpUrl = null) {
 			...external.flatMap((n) => ['-c', `mcp_servers.${n}.default_tools_approval_mode="approve"`]),
 			// Codex otherwise refuses a project folder that isn't a Git repository.
 			'--skip-git-repo-check',
+			// `exec resume` has no --sandbox or --add-dir and otherwise falls back to the config default
+			// (read-only), so every resumed turn sends the member's current permissions as overrides.
 			...(agent.sessionId
-				? ['resume', agent.sessionId]
+				? [
+						'resume',
+						agent.sessionId,
+						'-c',
+						`sandbox_mode=${JSON.stringify(sandbox)}`,
+						...(sandbox === 'workspace-write' && dirs.length
+							? ['-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(dirs)}`]
+							: [])
+					]
 				: [
 						'--sandbox',
-						agent.fullAccess
-							? 'danger-full-access'
-							: agent.mode === 'implement'
-								? 'workspace-write'
-								: 'read-only',
+						sandbox,
 						...(model ? ['-m', model] : []),
 						// Writable like the workspace (Conductor threads spanning several repositories).
 						...dirs.flatMap((d) => ['--add-dir', d])

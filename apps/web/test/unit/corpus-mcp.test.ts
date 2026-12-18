@@ -142,6 +142,22 @@ describe('agent MCP access', () => {
 			'mcp_servers.linear.default_tools_approval_mode="approve"'
 		]);
 	});
+	it('keeps a Codex member’s sandbox on resumed turns', () => {
+		const sandbox = (a: Record<string, unknown>, dirs: string[] = []) => {
+			const args = agentArgs(a, [], dirs);
+			return args.filter((x, i) => args[i - 1] === '-c' && x.startsWith('sandbox_'));
+		};
+		const c = { provider: 'codex', mode: 'assess', sessionId: 's1' };
+		expect(agentArgs(c)).toEqual(expect.arrayContaining(['resume', 's1']));
+		expect(sandbox(c)).toEqual(['sandbox_mode="read-only"']);
+		expect(sandbox({ ...c, fullAccess: true })).toEqual(['sandbox_mode="danger-full-access"']);
+		expect(sandbox({ ...c, mode: 'implement' }, ['/x'])).toEqual([
+			'sandbox_mode="workspace-write"',
+			'sandbox_workspace_write.writable_roots=["/x"]'
+		]);
+		const fresh = agentArgs({ provider: 'codex', mode: 'assess', fullAccess: true });
+		expect(fresh[fresh.indexOf('--sandbox') + 1]).toBe('danger-full-access');
+	});
 	it('parses the CLIs’ server lists', () => {
 		const out =
 			'Checking MCP server health…\n\nclaude.ai Gmail: https://x - ✔ Connected\nplugin:a:b: npx -y c - ✘ Failed\n';

@@ -911,7 +911,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	function renderMessage(chat, m) {
 		if (m.role === 'system')
 			return `<div data-message-id="${esc(m.id)}" class="system-note"><span>${esc(m.text)}${m.paused ? ` <button type="button" class="link-button" data-action="auto-handoff-on" title="Let agents keep handing off to each other without waiting for you">Keep going automatically</button>` : ''}</span><small>${time(m.at)}</small></div>`;
-		const actions = `<div class="message-actions"><button class="ghost" data-copy-message="${esc(m.id)}" title="Copy message" aria-label="Copy message">⧉</button>${m.role === 'agent' && member(chat, m.memberId) ? `<button class="ghost" data-reply="${esc(member(chat, m.memberId).handle)}" title="Reply to this agent" aria-label="Reply to this agent">↩</button>` : ''}</div>`;
+		const actions = `<div class="message-actions"><button class="ghost" data-copy-message="${esc(m.id)}" title="Copy message" aria-label="Copy message">⧉</button><button class="ghost" data-cite-message="${esc(m.id)}" title="Point an agent at this message" aria-label="Reference this message">#</button>${m.role === 'agent' && member(chat, m.memberId) ? `<button class="ghost" data-reply="${esc(member(chat, m.memberId).handle)}" title="Reply to this agent" aria-label="Reply to this agent">↩</button>` : ''}</div>`;
 		if (m.role === 'user')
 			return `<article data-message-id="${esc(m.id)}" class="message user"><span class="avatar-chip you">Y</span><div class="message-body"><div class="message-meta"><b>YOU</b><span>${time(m.at)}</span></div>${m.text ? md(m.text, true) : ''}${imagesView(chat, m)}</div>${actions}</article>`;
 		const a = member(chat, m.memberId) || {
@@ -4708,6 +4708,23 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (target.dataset.deleteProject) deleteProject(target.dataset.deleteProject);
 			if (target.dataset.menu) applyMenu(Number(target.dataset.menu));
 			if (target.dataset.reply) insertText(`@${target.dataset.reply} `);
+			// A short reference an agent opens with thread_read({ message }); the excerpt tells you which it is.
+			if (target.dataset.citeMessage) {
+				const c = state.chats.find((x) => x.id === chatId);
+				const m = c?.messages.find((x) => x.id === target.dataset.citeMessage);
+				if (m) {
+					const who =
+						m.role === 'user'
+							? '@you'
+							: m.role === 'agent'
+								? `@${member(c, m.memberId)?.handle || 'agent'}`
+								: 'Workbench';
+					const text = m.text.replace(/\s+/g, ' ').trim();
+					insertText(
+						`[msg ${m.id.slice(0, 8)} ${who}: "${text.slice(0, 60)}${text.length > 60 ? '…' : ''}"] `
+					);
+				}
+			}
 			if (target.dataset.copyMessage) {
 				const m = state.chats
 					.find((c) => c.id === chatId)

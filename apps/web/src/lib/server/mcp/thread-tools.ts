@@ -31,12 +31,29 @@ export const thread: Tool<AgentCtx>[] = [
 	tool({
 		name: 'thread_read',
 		description:
-			'Read whole messages of this thread, starting at an index from thread_search (up to `count` messages or about 20k characters).',
+			'Read whole messages of this thread (up to `count` messages or about 20k characters), starting at an index from thread_search, or at a message the human referenced as `[msg <id> …]` (pass that id as `message`).',
 		write: false,
 		input: z.object({
-			index: z.number().int().min(0),
+			index: z.number().int().min(0).optional(),
+			message: z
+				.string()
+				.trim()
+				.min(4)
+				.max(64)
+				.optional()
+				.describe('Id from a [msg <id> …] reference'),
 			count: z.number().int().min(1).max(10).default(1)
 		}),
-		run: async (ctx, i) => readThread(ctx.agent.chat as Chat, i.index, i.count)
+		run: async (ctx, i) => {
+			const chat = ctx.agent.chat as Chat;
+			const index = i.message
+				? chat.messages.findIndex((m: { id: string }) => m.id.startsWith(i.message!))
+				: (i.index ?? -1);
+			if (index < 0)
+				throw new Error(
+					i.message ? `No message ${i.message} in this thread` : 'Pass index or message'
+				);
+			return readThread(chat, index, i.count);
+		}
 	})
 ];

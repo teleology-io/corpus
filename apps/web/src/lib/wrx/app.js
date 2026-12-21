@@ -129,6 +129,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 	const HISTORY_PAGE = 60;
 	const historyLimits = new Map();
 	let loadingChat = false;
+	// Height the human dragged the message box to; 0 keeps the normal CSS size.
+	let composerHeight = Number(localStorage.getItem('wrx.composerHeight')) || 0;
 	let focusMessage = null;
 	let scrolledMessage = null;
 	async function refresh() {
@@ -173,6 +175,38 @@ export function mountWrx(root, { onSidebar } = {}) {
 		deferred = false;
 		render();
 	}
+	// Drag the strip on the message box's top edge to make it taller; double-click it to go back.
+	on(root, 'pointerdown', (event) => {
+		const handle = event.target.closest?.('[data-composer-resize]');
+		const box = $('#message');
+		if (!handle || !box || event.button !== 0) return;
+		event.preventDefault();
+		const startY = event.clientY,
+			startH = box.offsetHeight;
+		handle.setPointerCapture(event.pointerId);
+		handle.classList.add('dragging');
+		const move = (e) => {
+			composerHeight = Math.round(
+				Math.min(Math.max(startH + startY - e.clientY, 64), innerHeight * 0.7)
+			);
+			box.style.height = `${composerHeight}px`;
+			box.style.maxHeight = 'none';
+		};
+		const end = () => {
+			handle.removeEventListener('pointermove', move);
+			handle.classList.remove('dragging');
+			if (composerHeight) localStorage.setItem('wrx.composerHeight', String(composerHeight));
+		};
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', end, { once: true });
+		handle.addEventListener('pointercancel', end, { once: true });
+	});
+	on(root, 'dblclick', (event) => {
+		if (!event.target.closest?.('[data-composer-resize]')) return;
+		composerHeight = 0;
+		localStorage.removeItem('wrx.composerHeight');
+		$('#message')?.removeAttribute('style');
+	});
 	on(document, 'selectionchange', () => {
 		if (deferred && !selecting()) {
 			deferred = false;
@@ -1213,7 +1247,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 												: 'Waiting for the workspace'
 									} · up next: ${queued.map((m) => `@${esc(m.handle)}`).join(', ')}</div>`
 								: ''
-					}${chat.events.length ? `<details class="activity-log" data-open="events:${chat.id}" ${openKeys.has(`events:${chat.id}`) ? 'open' : ''}><summary>Activity & diagnostics (${chat.events.length})</summary><pre class="activity">${esc(chat.events.join('\n'))}</pre></details>` : ''}</div><button class="jump hidden" data-action="jump" aria-label="Scroll to latest">↓</button>${todoBar(chat)}<form id="message-form" class="composer"><div id="composer-menu">${menuView()}</div><div id="attachments" class="attachments" ${attachments.get(chatId)?.length ? '' : 'hidden'}>${attachmentsView(chatId)}</div><div id="dictation-status" class="dictation-status ${voice.partial ? 'partial' : ''}" ${voice.status === 'idle' ? 'hidden' : ''} aria-live="polite"><i></i><span>${esc(dictationText())}</span></div><textarea id="message" name="message" placeholder="Message ${esc(chat.title)} — @mention agents, / for commands" rows="3" aria-label="Message to agents"></textarea><div class="composer-bar"><div class="composer-left"><button type="button" class="ib" data-action="mention" title="Mention an agent" aria-label="Mention an agent">@</button><button type="button" class="ib" data-action="slash" title="Commands" aria-label="Commands">/</button><button type="button" class="ib" data-action="attach" title="Attach files — or drop / paste them" aria-label="Attach files">${icon('paperclip')}</button><input type="file" id="image-input" multiple hidden><button type="button" id="mic" class="ib mic ${voice.status}" data-action="dictate" title="${micTitle()}" aria-label="Voice input" aria-pressed="${voice.status === 'listening'}">${icon('mic')}</button><button type="button" class="auto-toggle" data-action="auto-handoff" aria-pressed="${!!chat.autoHandoff}" title="${chat.autoHandoff ? 'Auto handoffs on: agents keep handing off without pausing for you. Click to turn off.' : 'Auto handoffs off: pauses after several agent turns in a row. Click to let long automations run.'}">Auto</button><span id="recipients" class="recipients">${recipientsLabel(chat, draft)}</span></div><div class="composer-right"><small>${running ? 'Enter to interrupt and redirect · ⇧Enter for a new line' : 'Enter to send · ⇧Enter for a new line'}</small><button class="primary" aria-label="Send">Send ${icon('arrow')}</button></div></div></form>`
+					}${chat.events.length ? `<details class="activity-log" data-open="events:${chat.id}" ${openKeys.has(`events:${chat.id}`) ? 'open' : ''}><summary>Activity & diagnostics (${chat.events.length})</summary><pre class="activity">${esc(chat.events.join('\n'))}</pre></details>` : ''}</div><button class="jump hidden" data-action="jump" aria-label="Scroll to latest">↓</button>${todoBar(chat)}<form id="message-form" class="composer"><span class="composer-resize" data-composer-resize title="Drag to resize. Double-click for the normal size." aria-hidden="true"></span><div id="composer-menu">${menuView()}</div><div id="attachments" class="attachments" ${attachments.get(chatId)?.length ? '' : 'hidden'}>${attachmentsView(chatId)}</div><div id="dictation-status" class="dictation-status ${voice.partial ? 'partial' : ''}" ${voice.status === 'idle' ? 'hidden' : ''} aria-live="polite"><i></i><span>${esc(dictationText())}</span></div><textarea id="message" name="message" placeholder="Message ${esc(chat.title)} — @mention agents, / for commands" rows="3" aria-label="Message to agents"${composerHeight ? ` style="height:${composerHeight}px;max-height:none"` : ''}></textarea><div class="composer-bar"><div class="composer-left"><button type="button" class="ib" data-action="mention" title="Mention an agent" aria-label="Mention an agent">@</button><button type="button" class="ib" data-action="slash" title="Commands" aria-label="Commands">/</button><button type="button" class="ib" data-action="attach" title="Attach files — or drop / paste them" aria-label="Attach files">${icon('paperclip')}</button><input type="file" id="image-input" multiple hidden><button type="button" id="mic" class="ib mic ${voice.status}" data-action="dictate" title="${micTitle()}" aria-label="Voice input" aria-pressed="${voice.status === 'listening'}">${icon('mic')}</button><button type="button" class="auto-toggle" data-action="auto-handoff" aria-pressed="${!!chat.autoHandoff}" title="${chat.autoHandoff ? 'Auto handoffs on: agents keep handing off without pausing for you. Click to turn off.' : 'Auto handoffs off: pauses after several agent turns in a row. Click to let long automations run.'}">Auto</button><span id="recipients" class="recipients">${recipientsLabel(chat, draft)}</span></div><div class="composer-right"><small>${running ? 'Enter to interrupt and redirect · ⇧Enter for a new line' : 'Enter to send · ⇧Enter for a new line'}</small><button class="primary" aria-label="Send">Send ${icon('arrow')}</button></div></div></form>`
 				: `<div class="empty"><h3>Your team is ready.</h3><p>Start a thread with one or more agents — a lead, designer, engineer, marketer…</p>${btn('New conversation', 'chat', 'plus', 'primary')}</div>`
 		}</section></div>`;
 	}

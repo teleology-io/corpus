@@ -2957,6 +2957,34 @@ html.dark .wrx .terminal-slot {
 	max-height: 240px;
 	font-size: 12.5px;
 }
+/* Drag strip on the message box's top edge, shown on hover; app.js sets the box's height. */
+.wrx .composer-resize {
+	position: absolute;
+	top: -5px;
+	left: 0;
+	right: 0;
+	height: 10px;
+	z-index: 2;
+	cursor: ns-resize;
+	touch-action: none;
+}
+.wrx .composer-resize::after {
+	content: '';
+	position: absolute;
+	top: 3px;
+	left: 50%;
+	width: 36px;
+	height: 4px;
+	margin-left: -18px;
+	border-radius: 2px;
+	background: var(--border-focused);
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+.wrx .composer:hover .composer-resize::after,
+.wrx .composer-resize.dragging::after {
+	opacity: 1;
+}
 .wrx #composer-menu {
 	display: block;
 	padding: 0;

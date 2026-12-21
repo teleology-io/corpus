@@ -348,7 +348,7 @@ export function summaryPrompt(previous, transcript) {
 		'You maintain the running summary of a Workbench team thread: a chat where a human (@you) works with AI agents on a software project. Agents joining or resuming the thread read this summary instead of the full history.',
 		previous ? `Current summary:\n${previous}` : 'There is no summary yet.',
 		`Messages to fold in:\n${transcript}`,
-		'Write the updated summary. An agent starting fresh reads it as its handoff, so open with the current task: what is being worked on right now and its next step. Then keep: the goal, decisions made, each with a one-line reason, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. List up to five file paths most relevant to the current task. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
+		'Write the updated summary. An agent starting fresh reads it as its handoff, so open with the current task: what is being worked on right now and its next step. Then keep: the goal, decisions made, each with a one-line reason, what was built or changed (files, features), open questions, outstanding tasks and who owns them, and any preferences or constraints the human stated. Check every open question and outstanding task in the current summary against the new messages: if the human answered, approved, declined or dropped it, or it was done, move it to decisions or done (with what was decided) and never list it as open again. When unsure whether something was settled, say what was last said about it instead of calling it open. List up to five file paths most relevant to the current task. Drop chit-chat and superseded details. Use terse Markdown bullets under short headings, at most about 500 words. Reply with the summary only.'
 	].join('\n\n');
 }
 // What the next summary folds in: the messages after the current summary, up to the first one still
@@ -2117,7 +2117,7 @@ export class Engine {
 				? this.memoryContext(w, memoryQuery, this.mcpUrl && chat.corpusTools !== false, member)
 				: '',
 			first && chat.summary
-				? `Summary of the thread so far (older messages are not shown; ${olderHint}):\n${chat.summary}`
+				? `Summary of the thread so far (older messages are not shown; ${olderHint}). It is written by a model and can lag behind or miss an answer: before you raise an open question or redo a task from it, check the human's own words and the latest messages below${this.mcpUrl && chat.corpusTools !== false ? ', and thread_search for it' : ''}. If it was answered, approved or done there, treat it as settled and don't bring it up again:\n${chat.summary}`
 				: '',
 			first && !chat.summary && history.length < chat.messages.length - 1
 				? `Older messages are not shown; ${olderHint}.`

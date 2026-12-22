@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseAcpAgents } from '../../src/lib/server/wrx/acp.js';
+import { AcpClient, parseAcpAgents } from '../../src/lib/server/wrx/acp.js';
 import { Engine, Store } from '../../src/lib/server/wrx/core.js';
 
 type Rpc = { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown };
@@ -554,9 +554,89 @@ describe('ACP agents', () => {
 			provider: 'acp',
 			agentId: 'opencode',
 			name: 'OpenCode 2',
-			model: ''
+			// Kept: the session switches to it over ACP (see ACP model selection).
+			model: 'x'
 		});
 		expect(() => engine.addMember('c', { provider: 'acp:gone' })).toThrow(/ACP agent/);
+	});
+});
+
+describe('ACP model selection', () => {
+	// A client whose agent answers session/new with `session`, recording what it was sent.
+	function client(session: Record<string, unknown>) {
+		const sent: Rpc[] = [];
+		const c: AcpClient = new AcpClient(
+			(line: string) => {
+				const msg = JSON.parse(line) as Rpc;
+				sent.push(msg);
+				const result =
+					msg.method === 'initialize'
+						? { protocolVersion: 1, agentCapabilities: {} }
+						: msg.method === 'session/new'
+							? { sessionId: 's1', ...session }
+							: {};
+				setImmediate(() => c.receive({ jsonrpc: '2.0', id: msg.id, result }));
+			},
+			{ emit: () => {}, writes: () => false }
+		);
+		return { c, sent };
+	}
+	const start = (c: AcpClient, model: string) =>
+		c.start({ cwd: '/tmp', sessionId: null, model, mcp: () => [] });
+	const configOption = {
+		configOptions: [
+			{
+				id: 'model',
+				name: 'Model',
+				category: 'model',
+				type: 'select',
+				currentValue: 'a',
+				options: [
+					{
+						group: 'g',
+						name: 'G',
+						options: [
+							{ value: 'a', name: 'A' },
+							{ value: 'b', name: 'B' }
+						]
+					}
+				]
+			}
+		]
+	};
+
+	it('switches the model through the session config option', async () => {
+		const { c, sent } = client(configOption);
+		await start(c, 'b');
+		expect(sent.at(-1)).toMatchObject({
+			method: 'session/set_config_option',
+			params: { sessionId: 's1', configId: 'model', value: 'b' }
+		});
+		expect(c.modelOption()?.options[0].options).toHaveLength(2);
+	});
+
+	it('sends nothing when the session is already on that model, or no model is asked for', async () => {
+		for (const model of ['a', '']) {
+			const { c, sent } = client(configOption);
+			await start(c, model);
+			expect(sent.at(-1)?.method).toBe('session/new');
+		}
+	});
+
+	it('falls back to session/set_model for agents that send the older models field', async () => {
+		const { c, sent } = client({
+			models: { currentModelId: 'x', availableModels: [{ modelId: 'x' }, { modelId: 'y' }] }
+		});
+		await start(c, 'y');
+		expect(sent.at(-1)).toMatchObject({
+			method: 'session/set_model',
+			params: { sessionId: 's1', modelId: 'y' }
+		});
+	});
+
+	it('fails to start when a model is asked of an agent that offers no choice', async () => {
+		const { c } = client({});
+		await expect(start(c, 'y')).rejects.toThrow(/doesn't let Workbench pick its model/);
 	});
 });
 

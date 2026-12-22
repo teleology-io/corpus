@@ -3,7 +3,9 @@
 // First-run agent setup: which agent CLIs are installed and signed in, the commands that install them
 // and sign in (run in a setup terminal, see terminal.js), and a test that each one really answers.
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { AcpClient } from './acp.js';
 import { agentEnv, command } from './core.js';
 
@@ -130,45 +132,13 @@ export async function testAgent(id, acpCommand) {
 	try {
 		if (acp) {
 			const [bin, ...args] = acp.split(/\s+/);
-			const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
-			let stderr = '';
-			let pending = '';
-			const client = new AcpClient((line) => child.stdin.write(line), {
-				emit: () => {},
-				writes: () => false
+			await jsonLines(bin, args, env, 60000, (write, listen) => {
+				const client = new AcpClient(write, { emit: () => {}, writes: () => false });
+				listen((msg) => client.receive(msg));
+				return client
+					.start({ cwd, sessionId: null, model: '', mcp: () => [] })
+					.finally(() => client.close());
 			});
-			try {
-				await new Promise((resolve, reject) => {
-					const timer = setTimeout(
-						() => reject(new Error("It didn't answer within 60 seconds")),
-						60000
-					);
-					child.on('error', (error) =>
-						reject(error.code === 'ENOENT' ? new Error(`${bin} isn't installed`) : error)
-					);
-					child.on('exit', () =>
-						reject(new Error(stderr.trim().split('\n').slice(-3).join(' ') || 'It exited early'))
-					);
-					child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-4000)));
-					child.stdout.on('data', (d) => {
-						const lines = (pending + d).split('\n');
-						pending = lines.pop();
-						for (const line of lines)
-							try {
-								client.receive(JSON.parse(line));
-							} catch {
-								// Not JSON-RPC: a log line some agents print on stdout.
-							}
-					});
-					client
-						.start({ cwd, sessionId: null, mcp: () => [] })
-						.then(resolve, reject)
-						.finally(() => clearTimeout(timer));
-				});
-			} finally {
-				client.close();
-				child.kill();
-			}
 			result = { ok: true, message: 'It started a session.' };
 		} else {
 			const prompt = 'Reply with just the word OK.';
@@ -196,5 +166,211 @@ export async function testAgent(id, acpCommand) {
 	result.at = new Date().toISOString();
 	result.seconds = Math.round((Date.now() - started) / 1000);
 	if (agent) tests.set(agent.id, result);
+	// A test usually follows an install or sign-in, which can change what models the agent offers.
+	models.clear();
 	return result;
+}
+
+// Runs `bin` talking JSON lines on stdin and stdout, until `talk(write, listen)` settles or the time
+// runs out, then kills it. `listen(fn)` gets every JSON message the process prints.
+async function jsonLines(bin, args, env, timeout, talk) {
+	const child = spawn(bin, args, { cwd: os.homedir(), env, stdio: ['pipe', 'pipe', 'pipe'] });
+	child.stdin.on('error', () => {}); // a process that exited early: its exit rejects below
+	let stderr = '';
+	let pending = '';
+	let receive = () => {};
+	try {
+		return await new Promise((resolve, reject) => {
+			const timer = setTimeout(
+				() => reject(new Error(`It didn't answer within ${timeout / 1000} seconds`)),
+				timeout
+			);
+			child.on('error', (error) =>
+				reject(error.code === 'ENOENT' ? new Error(`${bin} isn't installed`) : error)
+			);
+			child.on('exit', () =>
+				reject(new Error(stderr.trim().split('\n').slice(-3).join(' ') || 'It exited early'))
+			);
+			child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-4000)));
+			child.stdout.on('data', (d) => {
+				const lines = (pending + d).split('\n');
+				pending = lines.pop();
+				for (const line of lines) {
+					let msg;
+					try {
+						msg = JSON.parse(line);
+					} catch {
+						continue; // not JSON: a log line some agents print on stdout
+					}
+					receive(msg);
+				}
+			});
+			Promise.resolve(
+				talk(
+					(line) => child.stdin.write(line),
+					(fn) => (receive = fn)
+				)
+			)
+				.then(resolve, reject)
+				.finally(() => clearTimeout(timer));
+		});
+	} finally {
+		child.kill();
+	}
+}
+
+// Model pickers list what each CLI says it offers right now, asked when a picker opens. Answers are
+// kept an hour (a failure a minute), and a stale one is shown while a new one is fetched. Claude and
+// Codex answer without a prompt, so nothing is spent; an ACP agent opens and drops one empty session.
+const MODELS_TTL = 60 * 60 * 1000;
+const MODELS_RETRY = 60 * 1000;
+const models = new Map();
+// When a CLI can't be asked. Aliases always mean the newest model of their family.
+const CLAUDE_ALIASES = [
+	['opus', 'Opus — newest'],
+	['sonnet', 'Sonnet — newest'],
+	['haiku', 'Haiku — newest']
+];
+
+/** @param {{ id: string, name: string, command: string }[]} acpAgents from Settings → ACP agents */
+export async function agentModels(acpAgents = []) {
+	const env = agentEnv();
+	const sources = {
+		claude: {
+			fallback: () => CLAUDE_ALIASES.map(([value, label]) => ({ value, label })),
+			// The stream-json `initialize` handshake lists the models this account can pick.
+			fetch: () =>
+				jsonLines(
+					'claude',
+					['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+					env,
+					20000,
+					(write, listen) =>
+						new Promise((resolve, reject) => {
+							listen((msg) => {
+								if (msg.type !== 'control_response') return;
+								const list = msg.response?.response?.models;
+								if (!Array.isArray(list)) return reject(new Error('No model list'));
+								const found = list
+									.filter((m) => typeof m?.value === 'string' && m.value !== 'default')
+									.map((m) => ({
+										value: m.value,
+										label: m.overflow
+											? `${m.displayName || m.value} · ${m.value}`
+											: `${m.displayName || m.value}${m.description ? ` — ${m.description}` : ''}`
+									}));
+								// Not listed, but the CLI takes it, and Conductor's Builder uses it.
+								if (!found.some((m) => m.value === 'best'))
+									found.unshift({ value: 'best', label: 'Best — strongest model you can use' });
+								resolve(found);
+							});
+							write(
+								`${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`
+							);
+						})
+				)
+		},
+		codex: {
+			// What the Codex CLI cached the last time it fetched its model list.
+			fallback: () => {
+				const file = path.join(
+					process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
+					'models_cache.json'
+				);
+				const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+				return (cache.models || [])
+					.filter((m) => m.visibility === 'list' && typeof m.slug === 'string')
+					.map((m) => ({ value: m.slug, label: m.display_name || m.slug }));
+			},
+			fetch: () =>
+				jsonLines('codex', ['app-server'], env, 20000, (write, listen) => {
+					const send = (msg) => write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+					return new Promise((resolve, reject) => {
+						listen((msg) => {
+							if (msg.id === 1 && !msg.error) {
+								send({ method: 'initialized' });
+								send({ id: 2, method: 'model/list', params: {} });
+							} else if (msg.error) reject(new Error(msg.error.message || 'Codex refused'));
+							else if (msg.id === 2)
+								resolve(
+									(msg.result?.data || [])
+										.filter((m) => !m.hidden && typeof (m.model || m.id) === 'string')
+										.map((m) => ({
+											value: m.model || m.id,
+											label: `${m.displayName || m.model || m.id}${m.isDefault ? ' (default)' : ''}`
+										}))
+								);
+						});
+						send({
+							id: 1,
+							method: 'initialize',
+							params: { clientInfo: { name: 'workbench', version: '1' } }
+						});
+					});
+				})
+		}
+	};
+	for (const agent of acpAgents)
+		sources[`acp:${agent.id}`] = {
+			command: agent.command,
+			fallback: () => [],
+			fetch: () => {
+				const [bin, ...args] = agent.command.split(/\s+/);
+				return jsonLines(bin, args, env, 30000, async (write, listen) => {
+					const client = new AcpClient(write, { emit: () => {}, writes: () => false });
+					listen((msg) => client.receive(msg));
+					try {
+						await client.start({ cwd: os.homedir(), sessionId: null, model: '', mcp: () => [] });
+						// The spec's model config option (options maybe grouped), else the older `models` field.
+						const option = client.modelOption();
+						const list = option
+							? (option.options || []).flatMap((o) => (Array.isArray(o?.options) ? o.options : [o]))
+							: (client.session?.models?.availableModels || []).map((m) => ({
+									value: m?.modelId,
+									name: m?.name,
+									description: m?.description
+								}));
+						return list
+							.filter((o) => typeof o?.value === 'string' && o.value)
+							.map((o) => ({
+								value: o.value,
+								label: `${o.name || o.value}${o.description ? ` — ${o.description}` : ''}`
+							}));
+					} finally {
+						client.close();
+					}
+				});
+			}
+		};
+	const refresh = (key, source) => {
+		const entry = {
+			command: source.command,
+			at: Date.now(),
+			ttl: MODELS_TTL,
+			value: source.fetch().catch(() => {
+				entry.ttl = MODELS_RETRY;
+				try {
+					return source.fallback();
+				} catch {
+					return [];
+				}
+			})
+		};
+		// Keep showing the old list until the new one arrives.
+		const old = models.get(key);
+		models.set(key, old ? { ...old, refreshing: true } : entry);
+		entry.value.then(() => models.set(key, entry));
+		return old ? old.value : entry.value;
+	};
+	const lists = await Promise.all(
+		Object.entries(sources).map(([key, source]) => {
+			const entry = models.get(key);
+			// An ACP agent whose command changed is a different agent: don't show its old list.
+			if (entry && entry.command !== source.command) models.delete(key);
+			if (!models.has(key) || (!entry.refreshing && Date.now() - entry.at > entry.ttl))
+				return refresh(key, source);
+			return entry.value;
+		})
+	);
+	return Object.fromEntries(Object.keys(sources).map((key, i) => [key, lists[i]]));
 }

@@ -1529,8 +1529,8 @@ export class Engine {
 			...(acp ? { agentId: acp.id, agentName: acp.name } : {}),
 			mode: MODES.includes(input.mode) ? input.mode : 'assess',
 			fullAccess: input.fullAccess === true || input.fullAccess === 'on',
-			// An ACP agent's model is set in its own config or command.
-			model: !acp && typeof input.model === 'string' ? input.model.trim().slice(0, 100) : '',
+			// ACP agents switch to it over ACP when they support that (acp.js).
+			model: typeof input.model === 'string' ? input.model.trim().slice(0, 100) : '',
 			color: [0, 1, 2, 3, 4, 5, 6, 7].find((c) => !used.has(c)) ?? chat.members.length % 8,
 			sessionId: null,
 			status: 'idle',
@@ -1591,10 +1591,7 @@ export class Engine {
 		const chat = this.store.get('chats', chatId);
 		const m = chat.members.find((x) => x.id === memberId);
 		if (!m) throw new Error('Agent not found in this thread');
-		const model =
-			typeof patch.model === 'string' && m.provider !== 'acp'
-				? patch.model.trim().slice(0, 100)
-				: m.model;
+		const model = typeof patch.model === 'string' ? patch.model.trim().slice(0, 100) : m.model;
 		if (model !== m.model && m.status !== 'idle')
 			throw new Error('Stop this agent before changing its model');
 		if (patch.mode !== undefined) {
@@ -2575,6 +2572,7 @@ export class Engine {
 				.start({
 					cwd: w.path,
 					sessionId: member.sessionId,
+					model: member.model || '',
 					// Corpus tools only reach agents that take MCP over HTTP. "offered" becomes "connected"
 					// once the agent calls one (mcpAgent).
 					mcp: (caps) => {

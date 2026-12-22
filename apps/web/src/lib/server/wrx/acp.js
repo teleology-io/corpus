@@ -65,6 +65,8 @@ export class AcpClient {
 		this.cost = null;
 		/** @type {Promise<string> | undefined} */
 		this.ready = undefined;
+		/** @type {Json} what session/new or session/load returned */
+		this.session = null;
 	}
 	/**
 	 * @param {string} method
@@ -77,10 +79,11 @@ export class AcpClient {
 		return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
 	}
 	/**
-	 * Starts or reloads the session. `mcp(capabilities)` returns the MCP servers to offer.
-	 * @param {{ cwd: string, sessionId: string | null, mcp: (capabilities: Json) => object[] }} options
+	 * Starts or reloads the session, on `model` when one is given. `mcp(capabilities)` returns the MCP
+	 * servers to offer.
+	 * @param {{ cwd: string, sessionId: string | null, model: string, mcp: (capabilities: Json) => object[] }} options
 	 */
-	start({ cwd, sessionId, mcp }) {
+	start({ cwd, sessionId, model, mcp }) {
 		this.ready = (async () => {
 			const init = await this.request('initialize', {
 				protocolVersion: PROTOCOL_VERSION,
@@ -89,25 +92,52 @@ export class AcpClient {
 			});
 			this.capabilities = init?.agentCapabilities || {};
 			const mcpServers = mcp(this.capabilities);
+			let session = null;
 			if (sessionId && this.capabilities.loadSession) {
 				// The agent replays the conversation as updates; the thread already shows it.
 				this.replaying = true;
 				try {
-					await this.request('session/load', { sessionId, cwd, mcpServers });
+					session = (await this.request('session/load', { sessionId, cwd, mcpServers })) || {};
 					this.sessionId = sessionId;
-					return this.sessionId;
 				} catch {
 					// A session the agent no longer has: start a new one below.
 				} finally {
 					this.replaying = false;
 				}
 			}
-			const created = await this.request('session/new', { cwd, mcpServers });
-			this.sessionId = created?.sessionId;
-			if (!this.sessionId) throw new Error('The agent did not return a session');
-			return this.sessionId;
+			if (!session) {
+				session = (await this.request('session/new', { cwd, mcpServers })) || {};
+				this.sessionId = session.sessionId;
+				if (!this.sessionId) throw new Error('The agent did not return a session');
+			}
+			this.session = session;
+			if (model) {
+				// The spec's config option first, then the older `models` field some agents still send.
+				const option = this.modelOption();
+				if (option) {
+					if (option.currentValue !== model)
+						await this.request('session/set_config_option', {
+							sessionId: this.sessionId,
+							configId: option.id,
+							value: model
+						});
+				} else if (Array.isArray(session.models?.availableModels)) {
+					if (session.models.currentModelId !== model)
+						await this.request('session/set_model', { sessionId: this.sessionId, modelId: model });
+				} else
+					throw new Error(
+						`This agent doesn't let Workbench pick its model. Choose "Agent default" for it, and set the model in the agent's own config.`
+					);
+			}
+			return /** @type {string} */ (this.sessionId);
 		})();
 		return this.ready;
+	}
+	/** @returns {Json} the session's model setting (spec "Session Config Options"), if it has one */
+	modelOption() {
+		return (this.session?.configOptions || []).find(
+			(/** @type {Json} */ o) => o?.category === 'model' && o.type === 'select'
+		);
 	}
 	/**
 	 * Runs one turn and always ends it with a `result` event. Resolves false when the session itself

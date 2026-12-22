@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { parseAcpAgents } from './acp.js';
-import { AGENTS, agentStatus, testAgent } from './agent-setup.js';
+import { AGENTS, agentModels, agentStatus, testAgent } from './agent-setup.js';
 import { checkpointDiff } from './checkpoints.js';
 import { chooseDirectory, listDirectories } from './directories.js';
 import { listDirectory, readFilePreview, saveFile, searchFiles, serveRaw } from './files.js';
@@ -463,28 +463,6 @@ function events(h, request) {
 	});
 }
 
-// Claude Code accepts aliases (resolve to the latest of a family) or full model IDs.
-const CLAUDE_MODELS = [
-	['best', 'Best available (alias)'],
-	['opus', 'Opus — latest (alias)'],
-	['sonnet', 'Sonnet — latest (alias)'],
-	['haiku', 'Haiku — latest (alias)'],
-	['opus[1m]', 'Opus 1M context (alias)'],
-	['sonnet[1m]', 'Sonnet 1M context (alias)'],
-	['opusplan', 'Opus plans, Sonnet executes (alias)'],
-	['claude-fable-5-1', 'Claude Fable 5.1'],
-	['claude-fable-5', 'Claude Fable 5'],
-	['claude-opus-5-5', 'Claude Opus 5.5'],
-	['claude-opus-5', 'Claude Opus 5'],
-	['claude-opus-4-8', 'Claude Opus 4.8'],
-	['claude-opus-4-7', 'Claude Opus 4.7'],
-	['claude-opus-4-6', 'Claude Opus 4.6'],
-	['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
-	['claude-sonnet-5', 'Claude Sonnet 5'],
-	['claude-sonnet-4-6', 'Claude Sonnet 4.6'],
-	['claude-haiku-5-5', 'Claude Haiku 5.5'],
-	['claude-haiku-4-5', 'Claude Haiku 4.5']
-].map(([value, label]) => ({ value, label }));
 export async function handleWrx({ request, url, route, userId, corpusWorkspaceId }) {
 	try {
 		const { store, engine, directory, terminals } = host(userId);
@@ -538,27 +516,7 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			});
 		}
 		if (request.method === 'GET') {
-			if (route === 'models') {
-				let codex = [];
-				try {
-					const cache = JSON.parse(
-						fs.readFileSync(
-							path.join(
-								process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
-								'models_cache.json'
-							),
-							'utf8'
-						)
-					);
-					codex = (cache.models || [])
-						.filter((m) => m.visibility === 'list' && typeof m.slug === 'string')
-						.map((m) => ({ value: m.slug, label: m.display_name || m.slug }));
-				} catch {}
-				return json(200, {
-					codex,
-					claude: CLAUDE_MODELS
-				});
-			}
+			if (route === 'models') return json(200, await agentModels(store.state.acpAgents));
 			if (route === 'mcp-servers')
 				return json(200, await engine.mcpServers(url.searchParams.get('chatId')));
 			if (route === 'state') {

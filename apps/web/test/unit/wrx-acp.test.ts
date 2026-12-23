@@ -503,6 +503,34 @@ describe('ACP agents', () => {
 		expect(engine.blockedBy(chat(), chat().members[0], w)).toMatch(/^the edit lock/);
 	});
 
+	it('lets writers in one thread edit at once, but not writers in another thread', () => {
+		setup();
+		const writer = (id: string) => ({ ...member('implement'), id, handle: id, provider: 'claude' });
+		const thread = (id: string, ...ids: string[]) => ({
+			id,
+			workspaceId: 'w',
+			title: id,
+			status: 'idle',
+			members: ids.map(writer),
+			leadId: ids[0],
+			messages: [],
+			events: []
+		});
+		engine.store.state.chats.push(thread('d', 'x', 'y'), thread('e', 'z'));
+		const w = engine.store.get('workspaces', 'w');
+		const team = engine.store.get('chats', 'd');
+		const other = engine.store.get('chats', 'e');
+		engine.running.set('d:x', {
+			chatId: 'd',
+			memberId: 'x',
+			workspaceId: 'w',
+			writer: true,
+			child: null
+		});
+		expect(engine.blockedBy(team, team.members[1], w)).toBeNull();
+		expect(engine.blockedBy(other, other.members[0], w)).toMatch(/^the edit lock \(@x in “d”/);
+	});
+
 	it('locks against a thread whose edits moved it into the ACP checkout', () => {
 		setup();
 		// A Claude thread started in another workspace, then edited files in this one's checkout.

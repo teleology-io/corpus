@@ -1695,8 +1695,8 @@ export class Engine {
 		if (member.status !== 'running') member.status = 'queued';
 		if (chat.status !== 'running') chat.status = 'queued';
 	}
-	// Agents that can modify the checkout. Only one runs per workspace at a time so edits don't
-	// collide; read-only agents (assess/review) run alongside everything.
+	// Agents that can modify the checkout. Writers from different threads take turns per checkout so
+	// edits don't collide; writers in one thread, and read-only agents (assess/review), run at once.
 	static writes(member) {
 		return member.mode === 'implement' || !!member.fullAccess;
 	}
@@ -1753,7 +1753,8 @@ export class Engine {
 				if (!rc) return false;
 				if (acp || rc.members.find((m) => m.id === r.memberId)?.provider === 'acp')
 					return overlap(spans(chat), spans(rc));
-				if (r.workspaceId !== w.id) return false;
+				// Teammates in one thread edit at once; the prompt tells them to work around each other.
+				if (rc.id === chat.id || r.workspaceId !== w.id) return false;
 				const theirs = checkout(rc);
 				return mine && theirs ? mine === theirs : !linked(mine || theirs);
 			});
@@ -2088,7 +2089,7 @@ export class Engine {
 				: '',
 			`Thread members:\n${roster}`,
 			first
-				? "How this thread works:\n- Write like a teammate in Slack: concise, direct, Markdown allowed.\n- @mention a teammate's handle when you need them to act or answer. Every agent you mention starts after your reply; several mentioned agents may work at the same time. Do not mention anyone just to acknowledge or thank them.\n- Use @all only when every agent truly needs to respond.\n- Address the human as @you, and ask @you when a decision needs a human.\n- Other agents may be working in parallel with you; you only see their replies once they finish. Read-only agents run concurrently; agents that edit files take turns in the workspace. Never claim work you have not done."
+				? "How this thread works:\n- Write like a teammate in Slack: concise, direct, Markdown allowed.\n- @mention a teammate's handle when you need them to act or answer. Every agent you mention starts after your reply; several mentioned agents may work at the same time. Do not mention anyone just to acknowledge or thank them.\n- Use @all only when every agent truly needs to respond.\n- Address the human as @you, and ask @you when a decision needs a human.\n- Other agents may be working in parallel with you; you only see their replies once they finish. Teammates in this thread may be editing the same checkout at the same time as you: re-read a file right before you change it, edit in place rather than rewriting whole files, never revert or reformat changes you didn't make, and if you commit, stage only your own files by path (never `git add -A` or `git add .`). Never claim work you have not done."
 				: '',
 			first && this.mcpUrl && chat.corpusTools !== false
 				? `${REPO_INDEX_HINT}${chat.memory === false ? '' : `\n${MEMORY_HINT}`}`

@@ -61,6 +61,16 @@ function lockDirectory(directory) {
 				if (error.code === 'ESRCH') alive = false;
 			}
 		}
+		// A crash leaves the lock behind and its PID is soon reused, so on Linux it only counts while
+		// that PID is a Node process (argv[0] in /proc; no entry there means it's gone). Without /proc
+		// (macOS, Windows) the PID check above stands.
+		if (alive && fs.existsSync('/proc/self'))
+			try {
+				const argv0 = fs.readFileSync(`/proc/${previous}/cmdline`, 'utf8').split('\0')[0];
+				alive = path.basename(argv0).startsWith('node');
+			} catch (error) {
+				if (error.code === 'ENOENT') alive = false;
+			}
 		if (alive) throw new Error(`Another Workbench host is using ${directory} (PID ${previous})`);
 	}
 	fs.writeFileSync(lock, String(process.pid), { mode: 0o600 });

@@ -71,7 +71,7 @@
 		rewritePrefs = readRewritePrefs();
 		void rewriteSupported().then((ok) => (rewriteAvailable = ok));
 		void rewriteModelStored().then((stored) => (rewriteStored = stored));
-		// Only answers for a local `make dev` on macOS; anywhere else the section stays hidden.
+		// Only answers for a local `make dev`; anywhere else the section stays hidden.
 		void api<{ supported: boolean; on: boolean }>('/api/autostart')
 			.then((r) => (autostart = r))
 			.catch(() => {});
@@ -218,7 +218,7 @@
 		<section class="card p-5" id="autostart">
 			<label class="flex items-center justify-between gap-4">
 				<span class="flex min-w-0 flex-col">
-					<span class="font-semibold">Start Corpus when this Mac starts</span>
+					<span class="font-semibold">Start Corpus when this computer starts</span>
 					<span class="text-sm text-muted">
 						Runs Corpus in the background when you log in, starting Docker first, then opens
 						Workbench in your browser. No terminal needed. Turning it off takes effect at the next
@@ -238,7 +238,7 @@
 						);
 						autostart = r ?? { supported: true, on: !on };
 					}}
-					label="Start Corpus when this Mac starts"
+					label="Start Corpus when this computer starts"
 				/>
 			</label>
 		</section>

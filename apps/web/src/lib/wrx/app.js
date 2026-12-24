@@ -520,8 +520,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		for (const log of $('#app').querySelectorAll('.run-output .runtime-log'))
 			if (!scrolledRunLogs.has(log.id)) log.scrollTop = log.scrollHeight;
 		// Another workspace's terminal isn't shown; its shell keeps running on the server.
-		if (terminal.workspace && terminal.workspace !== workspaceId && terminal.workspace !== SETUP)
-			disposeTerminal();
+		if (terminal.workspace && terminal.workspace !== workspaceId) disposeTerminal();
 		mountTerminal();
 		mountEditor();
 		// On narrow screens the tab strip scrolls sideways; bring the active tab into view only when the
@@ -561,10 +560,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 		return shown;
 	}
 	function welcome() {
-		// The first time, with no agent ready, open setup straight away instead of waiting for a click.
+		// The first time, with no agent ready, go to agent setup straight away instead of waiting for a click.
 		if (state.agents && !anyAgentReady() && !localStorage.getItem('wrx.agentSetupShown')) {
 			localStorage.setItem('wrx.agentSetupShown', '1');
-			queueMicrotask(() => !$('#dialog').open && showAgentSetup());
+			location.assign('/integrations#ai-agents');
 		}
 		return `<div class="welcome"><span class="hero-icon">${icon('branch')}</span><div class="eyebrow">A PLACE TO GET WORK DONE</div><h1>Your next branch.<br>Your next breakthrough.</h1><p>Bring your repository. Give every task its own workspace,<br>the right agent, and an environment that fits.</p>${anyAgentReady() ? btn('Open a local folder', 'project', 'plus', 'primary large') : `<div class="welcome-setup">${btn('1. Set up an AI agent', 'agents', 'chat', 'primary large')}${btn('2. Open a local folder', 'project', 'plus', 'large')}</div>`}<div class="welcome-features"><div>${icon('branch')}<b>Room to experiment</b><span>Real Git worktrees. Separate branches.</span></div><div>${icon('chat')}<b>Think, build, review</b><span>Claude and Codex, with context.</span></div><div>${icon('box')}<b>Dependencies, contained</b><span>Shared runtimes or dedicated VMs.</span></div></div><small>No projects yet. Start with any folder or Git repository.</small></div>`;
 	}
@@ -3584,8 +3583,6 @@ export function mountWrx(root, { onSidebar } = {}) {
 	// Run tab terminal: xterm.js on a server-side pseudo-terminal (see server/wrx/terminal.js). The
 	// xterm element lives outside the rendered HTML, in `terminal.host`, and is moved into
 	// #terminal-slot after each render, since patch() leaves a data-keep element's children alone.
-	// The agent setup dialog's terminal (server/wrx/agent-setup.js), which runs one command and exits.
-	const SETUP = 'agent-setup';
 	const terminal = {
 		workspace: null,
 		status: 'closed', // closed | opening | open | exited
@@ -3652,9 +3649,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 		return `<section class="panel run-terminal"><div class="panel-heading"><h3>${icon('terminal')}Terminal</h3><div class="run-task-actions">${actions}</div></div>${body}</section>`;
 	}
 	function mountTerminal() {
-		const setup = terminal.workspace === SETUP;
-		const slot = $(setup ? '#setup-terminal-slot' : '#terminal-slot');
-		if (!slot || !terminal.host || (!setup && terminal.workspace !== workspaceId)) return;
+		const slot = $('#terminal-slot');
+		if (!slot || !terminal.host || terminal.workspace !== workspaceId) return;
 		if (terminal.host.parentNode !== slot) {
 			slot.replaceChildren(terminal.host);
 			requestAnimationFrame(fitTerminal);
@@ -3704,13 +3700,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 		if (terminal.workspace === id) terminal.sending = false;
 	}
-	// `setup` ({ agent, step, done }) runs that agent's install or sign-in in the setup dialog instead,
-	// and calls `done(exitCode)` when it ends.
-	async function openTerminal(setup = null) {
-		const id = setup ? SETUP : workspaceId;
-		if (setup || terminal.workspace !== id || terminal.status === 'exited') disposeTerminal();
+	async function openTerminal() {
+		const id = workspaceId;
+		if (terminal.workspace !== id || terminal.status === 'exited') disposeTerminal();
 		Object.assign(terminal, { workspace: id, status: 'opening', error: '' });
-		if (!setup) render();
+		render();
 		try {
 			const [{ Terminal }, { FitAddon }] = await Promise.all([
 				import('@xterm/xterm'),
@@ -3750,8 +3744,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			await api('terminal-open', {
 				workspaceId: id,
 				cols: xterm.cols,
-				rows: xterm.rows,
-				...(setup ? { agent: setup.agent, step: setup.step } : {})
+				rows: xterm.rows
 			});
 			if (terminal.workspace !== id) return;
 			const source = new EventSource(
@@ -3761,29 +3754,22 @@ export function mountWrx(root, { onSidebar } = {}) {
 			// Sent on every (re)connect, before the screen so far is replayed.
 			source.addEventListener('reset', () => xterm.reset());
 			source.addEventListener('data', (event) => xterm.write(JSON.parse(event.data)));
-			source.addEventListener('exit', (event) => {
+			source.addEventListener('exit', () => {
 				source.close();
 				if (terminal.source !== source) return;
-				const code = JSON.parse(event.data || '{}').exitCode;
-				xterm.write(
-					setup
-						? `\r\n\x1b[2m[${code ? `Stopped with exit code ${code}` : 'Finished'}]\x1b[0m\r\n`
-						: '\r\n\x1b[2m[Shell exited]\x1b[0m\r\n'
-				);
+				xterm.write('\r\n\x1b[2m[Shell exited]\x1b[0m\r\n');
 				terminal.status = 'exited';
-				if (setup) setup.done(code);
-				else if (tab === 'run') render();
+				if (tab === 'run') render();
 			});
 			terminal.status = 'open';
-			if (!setup) render();
+			render();
 			xterm.focus();
 		} catch (error) {
 			if (terminal.workspace !== id) return;
 			disposeTerminal();
 			terminal.workspace = id;
 			terminal.error = error.message;
-			if (setup) setup.done(null, error.message);
-			else render();
+			render();
 		}
 	}
 	async function closeTerminal() {
@@ -3792,138 +3778,13 @@ export function mountWrx(root, { onSidebar } = {}) {
 		render();
 		if (id) await api('terminal-close', { workspaceId: id });
 	}
-	// First-run agent setup: a card per agent (server/wrx/agent-setup.js) that walks install → sign in →
-	// test, running each command in a terminal inside the dialog.
+	// Agent setup lives on Integrations (components/integrations/AiAgents.svelte).
 	const listedAcp = (a) => (state.acpAgents || []).some((x) => x.id === a.id);
 	// Ready enough to start a thread with: installed, not known to be signed out, and ACP ones listed.
 	const agentReady = (a) => a.installed && a.loggedIn !== false && (!a.acp || listedAcp(a));
 	const anyAgentReady = () =>
 		(state.agents || []).some(agentReady) ||
 		(state.acpAgents || []).some((x) => !(state.agents || []).some((a) => a.id === x.id));
-	function showAgentSetup() {
-		const d = $('#dialog');
-		let busy = null; // the agent whose command or test is running
-		let note = '';
-		const card = (a) => {
-			const status = !a.installed
-				? badge('Not installed')
-				: a.loggedIn === false
-					? badge('Sign in needed', 'amber')
-					: a.test && !a.test.ok
-						? badge('Test failed', 'red')
-						: a.test?.ok
-							? badge('Ready', 'green')
-							: badge(a.loggedIn ? 'Signed in' : 'Installed', 'green');
-			const off = busy ? 'disabled' : '';
-			const buttons = !a.installed
-				? `<button class="primary" data-setup="install" data-agent="${a.id}" ${off}>${icon('plus')}Install</button>`
-				: `${a.loggedIn === false ? '' : `<button data-setup="test" data-agent="${a.id}" ${off}>${busy === a.id ? 'Testing…' : 'Test'}</button>`}<button class="${a.loggedIn === false ? 'primary' : ''}" data-setup="login" data-agent="${a.id}" ${off}>${a.loggedIn === false ? 'Sign in' : 'Sign in again'}</button>${a.acp && !listedAcp(a) ? `<button class="primary" data-setup="add" data-agent="${a.id}" ${off}>${icon('plus')}Use in threads</button>` : ''}`;
-			const detail = a.test
-				? `${a.test.ok ? 'Test passed' : 'Test failed'}: ${a.test.message}`
-				: a.installed
-					? a.version
-					: a.acp
-						? `Joins threads over ACP (${a.acp})`
-						: '';
-			return `<div class="connection-row agent-setup-row"><div><b>${esc(a.name)}</b> <small class="agent-by">${esc(a.by)}</small><small>${esc(detail)}</small></div><div class="agent-setup-actions">${status}${buttons}</div></div>`;
-		};
-		const draw = () => {
-			d.querySelector('#agent-cards').innerHTML = (state.agents || []).map(card).join('');
-			d.querySelector('#agent-setup-note').textContent = note;
-		};
-		const reload = async () => {
-			try {
-				state.agents = await api('agents');
-			} catch (e) {
-				toast(e.message, 'error');
-			}
-			draw();
-		};
-		const addAcp = async (a) => {
-			if (listedAcp(a)) return;
-			const lines = (state.acpAgents || []).map((x) => `${x.name}: ${x.command}`);
-			state.acpAgents = (
-				await api('acp-agents', { agents: [...lines, `${a.name}: ${a.acp}`].join('\n') })
-			).agents;
-		};
-		const test = async (a) => {
-			busy = a.id;
-			note = `Testing ${a.name}. This can take up to a minute.`;
-			draw();
-			try {
-				const result = await api('agent-test', { agent: a.id });
-				if (result.ok && a.acp) await addAcp(a);
-				note = result.ok
-					? `${a.name} works. Open a folder and start a thread with it.`
-					: `${a.name} didn't work: ${result.message}`;
-			} catch (e) {
-				note = e.message;
-			}
-			busy = null;
-			await reload();
-		};
-		// Install runs sign-in next, and sign-in runs the test, so one click walks through all three.
-		const run = (a, step) => {
-			busy = a.id;
-			note = step === 'install' ? `Installing ${a.name}…` : a.loginNote;
-			d.querySelector('#setup-terminal').hidden = false;
-			d.querySelector('#setup-terminal-title').textContent =
-				`${step === 'install' ? 'Installing' : 'Signing in to'} ${a.name}`;
-			draw();
-			openTerminal({
-				agent: a.id,
-				step,
-				done: async (code, error) => {
-					busy = null;
-					if (error) note = error;
-					await reload();
-					const now = state.agents.find((x) => x.id === a.id);
-					if (!now?.installed) {
-						note = `${a.name} didn't install. The terminal above shows why.`;
-						draw();
-					} else if (step === 'install') {
-						if (a.acp) await addAcp(now);
-						if (now.loggedIn === true) await test(now);
-						else run(now, 'login');
-					} else if (now.loggedIn === false) {
-						note = `${a.name} still isn't signed in. Try Sign in again.`;
-						draw();
-					} else await test(now);
-				}
-			});
-		};
-		d.innerHTML = `<div class="modal-title"><h2>Set up AI agents</h2><button class="square" data-close aria-label="Close">×</button></div><p>Workbench works with the AI agents installed on this computer. Pick one or more and press <b>Install</b>: Workbench installs it, opens its sign-in, then checks it answers. You need an account with the company that makes it.</p><div id="agent-cards"></div><p id="agent-setup-note" class="agent-setup-note" role="status"></p><section id="setup-terminal" class="panel run-terminal" hidden><div class="panel-heading"><h3>${icon('terminal')}<span id="setup-terminal-title"></span></h3></div><div id="setup-terminal-slot" class="terminal-slot"></div></section><div class="modal-footer"><button type="button" data-close>Done</button></div>`;
-		draw();
-		// Settings opens this in the same dialog, already open.
-		if (!d.open) d.showModal();
-		reload();
-		d.addEventListener(
-			'close',
-			() => {
-				d.onclick = null;
-				if (terminal.workspace === SETUP) disposeTerminal();
-			},
-			{ once: true }
-		);
-		d.onclick = async (event) => {
-			const b = event.target.closest('[data-setup], [data-close]');
-			if (!b) return;
-			if (b.dataset.close !== undefined) return d.close();
-			const a = state.agents.find((x) => x.id === b.dataset.agent);
-			if (!a || busy) return;
-			if (b.dataset.setup === 'test') return test(a);
-			if (b.dataset.setup === 'add') {
-				try {
-					await addAcp(a);
-					note = `${a.name} can now join threads.`;
-				} catch (e) {
-					note = e.message;
-				}
-				return draw();
-			}
-			run(a, b.dataset.setup);
-		};
-	}
 	async function createWorkspace(input) {
 		const w = await api('workspaces', input);
 		workspaceId = w.id;
@@ -4548,30 +4409,11 @@ export function mountWrx(root, { onSidebar } = {}) {
 			);
 		},
 		computers: () => showComputers(),
-		agents: () => showAgentSetup(),
+		agents: () => location.assign('/integrations#ai-agents'),
 		settings: () => {
 			const d = $('#dialog');
-			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Global rules</h3><p>Every agent in every project gets these when a thread starts, Conductor's and Tasks' included. One rule per line. They're kept separate from project memory.</p><textarea id="setting-rules" rows="5" aria-label="Global rules" placeholder="e.g. Always update a PR's title and description when its content changes">${esc(state.rules || '')}</textarea><div class="actions"><button type="button" class="primary" id="setting-rules-save">Save rules</button></div><h3>ACP agents</h3><p>Other agents that speak the Agent Client Protocol, such as OpenCode or Gemini CLI, so they can join threads. One per line as <code>Name: command</code>. Pick a model per thread member if the agent offers a list over ACP, or set it in the agent's own config. ${ACP_ADVISORY}</p><textarea id="setting-acp" rows="3" aria-label="ACP agents" placeholder="OpenCode: opencode acp&#10;Gemini: gemini --acp">${esc((state.acpAgents || []).map((a) => `${a.name}: ${a.command}`).join('\n'))}</textarea><div class="actions"><button type="button" class="primary" id="setting-acp-save">Save agents</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><label class="check"><input type="checkbox" id="setting-compact"${localStorage.getItem('wrx.compactMessages') === '1' ? ' checked' : ''}> Compact messages: avatar beside the name, text uses the full width</label><label class="check"><input type="checkbox" id="setting-notify"${localStorage.getItem('wrx.notify') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted' ? ' checked' : ''}> Desktop notification when a thread finishes, fails or waits for you</label><h3>Local connections</h3><p>Workbench uses installed command line tools and their existing authentication. No API keys are stored by Workbench.</p><div class="actions"><button type="button" class="primary" data-action="agents">${icon('chat')}Set up agents</button></div>${Object.entries(
-				state.tools
-			)
-				.map(
-					([name, t]) =>
-						`<div class="connection-row"><div><b>${esc(name)}</b><small>${esc(t.version || 'Install this tool and restart Workbench')}</small></div>${badge(t.available ? 'Installed' : 'Missing', t.available ? 'green' : '')}</div>`
-				)
-				.join(
-					''
-				)}<p>Set up agents installs Claude Code, Codex and ACP agents, signs in and tests each one.</p>`;
+			d.innerHTML = `<div class="modal-title"><h2>Settings</h2><button class="square" data-close aria-label="Close">×</button></div><h3>Global rules</h3><p>Every agent in every project gets these when a thread starts, Conductor's and Tasks' included. One rule per line. They're kept separate from project memory.</p><textarea id="setting-rules" rows="5" aria-label="Global rules" placeholder="e.g. Always update a PR's title and description when its content changes">${esc(state.rules || '')}</textarea><div class="actions"><button type="button" class="primary" id="setting-rules-save">Save rules</button></div><h3>Threads</h3><label class="check"><input type="checkbox" id="setting-export-thread"${localStorage.getItem('wrx.exportThread') === '1' ? ' checked' : ''}> Show the Export thread button in thread headers</label><label class="check"><input type="checkbox" id="setting-compact"${localStorage.getItem('wrx.compactMessages') === '1' ? ' checked' : ''}> Compact messages: avatar beside the name, text uses the full width</label><label class="check"><input type="checkbox" id="setting-notify"${localStorage.getItem('wrx.notify') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted' ? ' checked' : ''}> Desktop notification when a thread finishes, fails or waits for you</label>`;
 			d.showModal();
-			d.querySelector('#setting-acp-save').onclick = async () => {
-				try {
-					state.acpAgents = (
-						await api('acp-agents', { agents: d.querySelector('#setting-acp').value })
-					).agents;
-					toast('ACP agents saved. Pick one under Agent when you add an agent to a thread.');
-				} catch (e) {
-					toast(e.message, 'error');
-				}
-			};
 			d.querySelector('#setting-rules-save').onclick = async () => {
 				const rules = d.querySelector('#setting-rules').value;
 				try {

@@ -24,7 +24,7 @@
 		GitBranch,
 		PanelRightClose,
 		PanelRightOpen,
-		Plug,
+		Settings,
 		Plus,
 		SquareTerminal,
 		Trash2
@@ -87,7 +87,7 @@
 	}[] = [
 		{ action: 'environments', label: 'Environments', icon: Box },
 		{ action: 'computers', label: 'Computers', icon: SquareTerminal },
-		{ action: 'settings', label: 'Connections', icon: Plug }
+		{ action: 'settings', label: 'Settings', icon: Settings }
 	];
 
 	// Same row treatment as the main sidebar.
@@ -285,15 +285,10 @@
 							>
 								<span class="relative">
 									<item.icon class="size-[18px] text-gray-400" />
-									{#if item.action === 'settings' && compact}{@render liveDot(
-											'absolute -top-0.5 -right-0.5'
-										)}{/if}
 								</span>
 								<span class={compact ? 'sr-only' : ''}>{item.label}</span>
 								{#if !compact && item.action === 'environments'}
 									<span class="ml-auto text-xs text-muted">{data.environments}</span>
-								{:else if !compact && item.action === 'settings'}
-									{@render liveDot('ml-auto')}
 								{/if}
 							</button>
 						{/snippet}

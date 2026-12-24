@@ -4,6 +4,7 @@ import { isInstanceAdmin, oauthApps, redirectUri } from '@corpus/db/apps';
 import { requireCtx } from '#lib/server/ctx.js';
 import { envPrefix, listConnections, openItems } from '#lib/server/integrations.js';
 import { unreadThreadCount } from '#lib/server/slack.js';
+import { workbenchAllowed } from '#lib/server/wrx/access.js';
 
 export const load: PageServerLoad = async ({ locals, url, depends }) => {
 	depends('app:integrations', 'app:integration-status');
@@ -17,6 +18,8 @@ export const load: PageServerLoad = async ({ locals, url, depends }) => {
 	]);
 	return {
 		title: 'Integrations',
+		// AI agent setup for Workbench threads, for accounts that can use Workbench.
+		workbench: workbenchAllowed(ctx.user.email),
 		isAdmin,
 		catalog: INTEGRATION_CATALOG.map((p) => {
 			const provider = getProvider(p.id);

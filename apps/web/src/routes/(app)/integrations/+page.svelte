@@ -16,6 +16,7 @@
 		Trash2
 	} from '@lucide/svelte';
 	import BrandIcon from '#lib/components/ui/BrandIcon.svelte';
+	import AiAgents from '#lib/components/integrations/AiAgents.svelte';
 	import Switch from '#lib/components/ui/Switch.svelte';
 	import EmptyState from '#lib/components/ui/EmptyState.svelte';
 	import GoogleCalendars from '#lib/components/integrations/GoogleCalendars.svelte';
@@ -359,6 +360,8 @@
 			{/each}
 		</div>
 	</section>
+
+	{#if data.workbench}<AiAgents />{/if}
 
 	<section>
 		<div class="mb-3 flex flex-wrap items-center gap-3">

@@ -5014,9 +5014,13 @@ body:has(.recording-bar) .wrx .review-card.fullscreen {
 	opacity: 1;
 	color: var(--foreground);
 }
+.wrx .message-footer > span + .vote {
+	margin-left: 8px;
+}
 .wrx .message-footer .vote .icon {
 	width: 13px;
 	height: 13px;
+	fill: currentColor;
 }
 .wrx .message.rejected .message-body > :not(.message-meta):not(.message-footer) {
 	opacity: 0.5;

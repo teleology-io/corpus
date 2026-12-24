@@ -136,6 +136,12 @@ export const NOTIFICATION_TYPES = {
 		description: 'An integration needs to be reconnected',
 		defaults: { inApp: true, push: false, email: true }
 	},
+	update_available: {
+		label: 'Corpus updates',
+		group: 'System',
+		description: 'A newer version of this Corpus install is on origin/master',
+		defaults: { inApp: true, push: true, email: false }
+	},
 	daily_digest: {
 		label: 'Daily digest',
 		group: 'System',

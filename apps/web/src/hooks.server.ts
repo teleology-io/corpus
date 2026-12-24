@@ -109,4 +109,5 @@ export const init: ServerInit = async () => {
 	} catch (error) {
 		console.warn('[corpus] could not start Workbench automations:', error);
 	}
+	await import('#lib/server/update-watch.js');
 };

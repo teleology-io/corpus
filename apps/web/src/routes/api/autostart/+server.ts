@@ -1,5 +1,4 @@
 import { error } from '@sveltejs/kit';
-import { dev } from '$app/env';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -7,39 +6,23 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import { body, requireCtx } from '#lib/server/ctx.js';
+import { AUTO_UPDATE_OFF, LAUNCHER, LINUX_SCRIPT, LOCAL, ROOT } from '#lib/server/local-install.js';
 import { workbenchAllowed } from '#lib/server/wrx/access.js';
 
 /**
  * "Start Corpus when this computer starts": runs `make dev` at login so nobody has to open a
  * terminal, via the OS's own per-user login mechanism. macOS: a launchd LaunchAgent. Linux: an
  * XDG autostart entry (desktop sessions) calling a script. Windows: a .cmd in the Startup folder.
+ * Before starting it fast-forwards a clean `master` to origin/master, unless auto-update is off.
  * The launcher file existing is the whole state. Turning it on or off never starts or stops the
  * server that's running now. Only for a local `make dev`.
  */
 const HOME = homedir();
-const LAUNCHER = {
-	darwin: path.join(HOME, 'Library/LaunchAgents/dev.corpus.autostart.plist'),
-	linux: path.join(
-		process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'),
-		'autostart/corpus.desktop'
-	),
-	win32: path.join(
-		process.env.APPDATA || path.join(HOME, 'AppData/Roaming'),
-		'Microsoft/Windows/Start Menu/Programs/Startup/Corpus.cmd'
-	)
-}[process.platform as string];
-// Linux keeps the shell script beside its state, since a .desktop Exec line can't hold one.
-const LINUX_SCRIPT = path.join(
-	process.env.XDG_DATA_HOME || path.join(HOME, '.local/share'),
-	'corpus/autostart.sh'
-);
-// `pnpm --filter web dev` runs Vite from apps/web, so the repo root is two levels up.
-const ROOT = path.resolve(process.cwd(), '../..');
 
 function guard(locals: App.Locals) {
 	const ctx = requireCtx(locals);
 	if (!workbenchAllowed(ctx.user.email)) error(403, 'Not allowed');
-	return dev && !!LAUNCHER && existsSync(path.join(ROOT, 'Makefile'));
+	return LOCAL && !!LAUNCHER;
 }
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -81,6 +64,15 @@ export const PUT: RequestHandler = async ({ locals, request, url }) => {
 					':run',
 					`start "" /min powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 150;$i++){try{Invoke-WebRequest -UseBasicParsing '${url.origin}' | Out-Null; Start-Process '${app}'; break}catch{Start-Sleep 2}}"`,
 					`cd /d "${ROOT}"`,
+					'set CORPUS_AUTOSTART=1',
+					// Same rules as the posix script: clean master, nothing unpushed, else skip.
+					`if exist "${AUTO_UPDATE_OFF}" goto start`,
+					"for /f %%s in ('git status --porcelain --untracked-files^=no') do goto start",
+					'for /f %%b in (\'git rev-parse --abbrev-ref HEAD\') do if not "%%b"=="master" goto start',
+					'git fetch -q origin master || goto start',
+					'for /f %%n in (\'git rev-list --count origin/master..HEAD\') do if not "%%n"=="0" goto start',
+					`git merge --ff-only -q origin/master >> "${log}" 2>&1`,
+					':start',
 					`make dev >> "${log}" 2>&1`,
 					''
 				].join('\r\n')
@@ -104,7 +96,13 @@ export const PUT: RequestHandler = async ({ locals, request, url }) => {
 				: 'docker info >/dev/null 2>&1 || systemctl --user start docker-desktop 2>/dev/null',
 			'for i in {1..90}; do docker info >/dev/null 2>&1 && break; sleep 2; done',
 			`(for i in {1..150}; do curl -s -o /dev/null ${q(url.origin)} && { ${mac ? 'open' : 'xdg-open'} ${q(app)}; break; }; sleep 2; done) &`,
-			`cd ${q(ROOT)} && exec make dev`
+			`cd ${q(ROOT)} || exit 1`,
+			// Tells the server the login item started it, so Update now can restart it.
+			'export CORPUS_AUTOSTART=1',
+			// Fast-forward only a clean master with nothing unpushed; a failed fetch just skips it.
+			`if [ ! -e ${q(AUTO_UPDATE_OFF)} ] && [ -z "$(git status --porcelain --untracked-files=no)" ] && [ "$(git rev-parse --abbrev-ref HEAD)" = master ] && git fetch -q origin master && [ "$(git rev-list --count origin/master..HEAD)" = 0 ]; then git merge --ff-only -q origin/master; fi`,
+			// Linux: its own process group, so Update now can stop the whole tree to restart it.
+			mac ? 'exec make dev' : 'command -v setsid >/dev/null && exec setsid make dev\nexec make dev'
 		].join('\n');
 		if (mac) {
 			const x = (s: string) =>

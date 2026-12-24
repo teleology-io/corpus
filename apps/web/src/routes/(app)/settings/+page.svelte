@@ -50,6 +50,17 @@
 	let standupDetail = $state('compact');
 	let standupDevice = $state({ ...DEFAULT_STANDUP_DEVICE_PREFS });
 	let autostart = $state<{ supported: boolean; on: boolean } | null>(null);
+	type UpdateInfo = {
+		head: string;
+		behind: number;
+		commits: string[];
+		blocked: string | null;
+		auto: boolean;
+		autostarted: boolean;
+		error?: string;
+	};
+	let update = $state<UpdateInfo | null>(null);
+	let updateBusy = $state(false);
 
 	// Seed the form once; live refreshes (refreshAll on notifications) must not wipe edits.
 	untrack(() => {
@@ -74,6 +85,10 @@
 		// Only answers for a local `make dev`; anywhere else the section stays hidden.
 		void api<{ supported: boolean; on: boolean }>('/api/autostart')
 			.then((r) => (autostart = r))
+			.catch(() => {});
+		// Also local-install only (404 elsewhere, so the section stays hidden).
+		void api<UpdateInfo>('/api/update')
+			.then((r) => (update = r))
 			.catch(() => {});
 		pushAvailable = pushSupported() && !!data.config.vapidKey;
 		if (pushAvailable) pushOn = !!(await currentSubscription());
@@ -241,6 +256,102 @@
 					label="Start Corpus when this computer starts"
 				/>
 			</label>
+		</section>
+	{/if}
+
+	{#if update}
+		<section class="card p-5" id="updates">
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<span class="flex min-w-0 flex-col">
+					<span class="font-semibold">Updates</span>
+					<span class="text-sm text-muted">
+						{#if update.error}
+							{update.error}
+						{:else if update.behind}
+							{update.behind} new change{update.behind === 1 ? '' : 's'} on origin/master (you're on
+							{update.head}).
+						{:else}
+							Up to date with origin/master ({update.head}).
+						{/if}
+					</span>
+				</span>
+				<span class="flex shrink-0 gap-2">
+					<button
+						class="btn-outline h-8 px-3 text-sm"
+						disabled={updateBusy}
+						onclick={async () => {
+							updateBusy = true;
+							update =
+								(await attempt(() => api<UpdateInfo>('/api/update'), 'Check for updates')) ??
+								update;
+							updateBusy = false;
+						}}
+					>
+						Check now
+					</button>
+					{#if update.behind && !update.blocked}
+						<button
+							class="btn-primary h-8 px-3 text-sm"
+							disabled={updateBusy}
+							onclick={async () => {
+								updateBusy = true;
+								const r = await attempt(
+									() =>
+										api<{ updated: boolean; restarting: boolean }>('/api/update', {
+											method: 'POST'
+										}),
+									'Update'
+								);
+								if (r?.restarting)
+									toast('Updated. Corpus is restarting, this page reconnects in a minute', {
+										tone: 'success'
+									});
+								else if (r?.updated)
+									toast('Updated. Restart Corpus (make dev) to finish', { tone: 'success' });
+								if (r?.updated) update = { ...update!, behind: 0, commits: [] };
+								updateBusy = false;
+							}}
+						>
+							Update now
+						</button>
+					{/if}
+				</span>
+			</div>
+			{#if update.blocked && update.behind}
+				<p class="mt-2 text-xs text-muted">Can't update here: {update.blocked}.</p>
+			{/if}
+			{#if update.commits.length}
+				<ul class="mt-3 space-y-1 border-t border-line pt-3 text-xs text-muted">
+					{#each update.commits as c (c)}
+						<li class="truncate">
+							<code>{c.slice(0, c.indexOf(' '))}</code>{c.slice(c.indexOf(' '))}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if autostart?.supported}
+				<label class="mt-4 flex items-center justify-between gap-4 border-t border-line pt-4">
+					<span class="flex min-w-0 flex-col">
+						<span class="text-sm font-medium">Update automatically</span>
+						<span class="text-xs text-muted">
+							When Corpus starts at login, it first updates to origin/master. Skipped if this
+							checkout has local changes or unpushed commits. Off: you get a notification and update
+							from here.{autostart.on ? '' : ' Needs “Start Corpus when this computer starts”.'}
+						</span>
+					</span>
+					<Switch
+						bind:checked={update.auto}
+						onchange={async (auto) => {
+							const r = await attempt(
+								() => api<{ auto: boolean }>('/api/update', { method: 'PUT', body: { auto } }),
+								'Update automatically'
+							);
+							update = { ...update!, auto: r ? r.auto : !auto };
+						}}
+						label="Update automatically"
+					/>
+				</label>
+			{/if}
 		</section>
 	{/if}
 

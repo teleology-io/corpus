@@ -1101,13 +1101,6 @@
 	font-size: 10px;
 	min-height: 29px;
 }
-.wrx .activity {
-	white-space: pre-wrap;
-	font-size: 10px;
-	line-height: 1.8;
-	color: var(--text-secondary);
-	overflow-wrap: anywhere;
-}
 .wrx .transcript details {
 	font-size: 10px;
 	color: var(--muted);
@@ -2853,14 +2846,6 @@ html.dark .wrx .terminal-slot {
 	to {
 		transform: rotate(360deg);
 	}
-}
-.wrx .activity-log {
-	font-size: 10px;
-	color: var(--muted);
-	margin: 16px 12px 4px;
-}
-.wrx .activity-log summary {
-	cursor: pointer;
 }
 .wrx .thread-welcome .logo {
 	font-size: 30px;

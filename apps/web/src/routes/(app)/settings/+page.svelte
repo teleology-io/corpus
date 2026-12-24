@@ -49,6 +49,7 @@
 	let standupEnabled = $state(false);
 	let standupDetail = $state('compact');
 	let standupDevice = $state({ ...DEFAULT_STANDUP_DEVICE_PREFS });
+	let autostart = $state<{ supported: boolean; on: boolean } | null>(null);
 
 	// Seed the form once; live refreshes (refreshAll on notifications) must not wipe edits.
 	untrack(() => {
@@ -70,6 +71,10 @@
 		rewritePrefs = readRewritePrefs();
 		void rewriteSupported().then((ok) => (rewriteAvailable = ok));
 		void rewriteModelStored().then((stored) => (rewriteStored = stored));
+		// Only answers for a local `make dev` on macOS; anywhere else the section stays hidden.
+		void api<{ supported: boolean; on: boolean }>('/api/autostart')
+			.then((r) => (autostart = r))
+			.catch(() => {});
 		pushAvailable = pushSupported() && !!data.config.vapidKey;
 		if (pushAvailable) pushOn = !!(await currentSubscription());
 	});
@@ -208,6 +213,36 @@
 			/>
 		</label>
 	</section>
+
+	{#if autostart?.supported}
+		<section class="card p-5" id="autostart">
+			<label class="flex items-center justify-between gap-4">
+				<span class="flex min-w-0 flex-col">
+					<span class="font-semibold">Start Corpus when this Mac starts</span>
+					<span class="text-sm text-muted">
+						Runs Corpus in the background when you log in, starting Docker first, then opens
+						Workbench in your browser. No terminal needed. Turning it off takes effect at the next
+						login; Corpus keeps running until then.
+					</span>
+				</span>
+				<Switch
+					bind:checked={autostart.on}
+					onchange={async (on) => {
+						const r = await attempt(
+							() =>
+								api<{ supported: boolean; on: boolean }>('/api/autostart', {
+									method: 'PUT',
+									body: { on }
+								}),
+							'Start at login'
+						);
+						autostart = r ?? { supported: true, on: !on };
+					}}
+					label="Start Corpus when this Mac starts"
+				/>
+			</label>
+		</section>
+	{/if}
 
 	<section class="card p-5" id="notifications">
 		<div class="flex flex-wrap items-start gap-3">

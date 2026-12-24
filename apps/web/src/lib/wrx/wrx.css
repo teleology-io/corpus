@@ -2489,6 +2489,7 @@ html.dark .wrx .terminal-slot {
 	min-height: 22px;
 	align-items: center;
 	padding-left: 30px;
+	margin-bottom: 8px;
 }
 .wrx .transcript.compact .message-actions {
 	grid-area: 1 / 3;

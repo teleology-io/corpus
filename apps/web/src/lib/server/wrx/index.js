@@ -797,6 +797,13 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			case 'turn':
 				// Corpus tools act in the workspace the human last wrote from.
 				store.get('chats', body.chatId).corpusWorkspaceId = corpusWorkspaceId;
+				// "👍 … [msg <id>" or "👎 … [msg <id>" marks that message, so the thread shows the vote.
+				for (const [, v, id] of String(body.text || '').matchAll(
+					/(👍|👎)[^[\n]*\[msg ([\w-]{4,})/gu
+				)) {
+					const m = store.get('chats', body.chatId).messages.find((x) => x.id.startsWith(id));
+					if (m?.role === 'agent') m.vote = v === '👍' ? 'up' : 'down';
+				}
 				result = engine.turn(
 					body.chatId,
 					body.text,

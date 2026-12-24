@@ -60,6 +60,10 @@ export function mountWrx(root, { onSidebar } = {}) {
 			'<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/>',
 		mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
 		download: '<path d="M12 4v11m-5-5 5 5 5-5M4 20h16"/>',
+		thumbsUp:
+			'<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
+		thumbsDown:
+			'<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>',
 		trash: '<path d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'
 	};
 	const icon = (name, cls = '') =>
@@ -970,11 +974,22 @@ export function mountWrx(root, { onSidebar } = {}) {
 			m.status === 'cancelled' && (m.redirected ? 'Interrupted by your message' : 'Stopped'),
 			m.status === 'interrupted' && 'Interrupted',
 			m.status !== 'running' && m.durationMs && seconds(m.durationMs),
-			money(m.costUsd)
+			money(m.costUsd),
+			m.vote === 'down' && 'Rejected'
 		]
 			.filter(Boolean)
 			.join(' · ');
-		return `<article data-message-id="${esc(m.id)}" class="message agent ${m.status === 'running' ? 'live' : ''}">${avatar(a)}<div class="message-body"><div class="message-meta"><b class="name c${a.color ?? 0}">${esc(a.name)}</b><span class="handle">@${esc(a.handle)}</span>${a.provider ? `<span class="tag">${esc(a.agentName || a.provider)} · ${esc(MODE_LABELS[a.mode] || a.mode)}</span>` : ''}<span>${time(m.at)}</span>${m.by && m.by !== 'you' ? `<span class="via">${m.by === 'background' ? 'woken by a background task' : `via @${esc(m.by)}`}</span>` : ''}</div>${blocks}${turnChangesView(chat, m)}${imagesView(chat, m)}${m.status === 'running' && !m.blocks?.length ? '<div class="typing"><i></i><i></i><i></i></div>' : ''}${m.error ? `<pre class="error">${esc(m.error)}</pre>` : ''}${m.diagnostics && m.status === 'failed' ? `<details class="thinking"><summary>Provider diagnostics</summary><div>${esc(m.diagnostics)}</div></details>` : ''}${footer ? `<div class="message-footer">${esc(footer)}</div>` : ''}</div>${actions}</article>`;
+		// 👍 / 👎 start a message to the agent; sending it is what records the vote (see the turn route).
+		const votes =
+			m.status === 'running'
+				? ''
+				: ['up', 'down']
+						.map(
+							(v) =>
+								`<button class="ghost vote" data-vote="${v}" data-vote-message="${esc(m.id)}" aria-pressed="${m.vote === v}" title="${v === 'up' ? 'Keep this: tell the agent to build on it' : 'Reject this: tell the agent not to carry it out or build on it'}" aria-label="${v === 'up' ? 'Thumbs up' : 'Thumbs down'}">${icon(v === 'up' ? 'thumbsUp' : 'thumbsDown')}</button>`
+						)
+						.join('');
+		return `<article data-message-id="${esc(m.id)}" class="message agent ${m.status === 'running' ? 'live' : ''}${m.vote === 'down' ? ' rejected' : ''}">${avatar(a)}<div class="message-body"><div class="message-meta"><b class="name c${a.color ?? 0}">${esc(a.name)}</b><span class="handle">@${esc(a.handle)}</span>${a.provider ? `<span class="tag">${esc(a.agentName || a.provider)} · ${esc(MODE_LABELS[a.mode] || a.mode)}</span>` : ''}<span>${time(m.at)}</span>${m.by && m.by !== 'you' ? `<span class="via">${m.by === 'background' ? 'woken by a background task' : `via @${esc(m.by)}`}</span>` : ''}</div>${blocks}${turnChangesView(chat, m)}${imagesView(chat, m)}${m.status === 'running' && !m.blocks?.length ? '<div class="typing"><i></i><i></i><i></i></div>' : ''}${m.error ? `<pre class="error">${esc(m.error)}</pre>` : ''}${m.diagnostics && m.status === 'failed' ? `<details class="thinking"><summary>Provider diagnostics</summary><div>${esc(m.diagnostics)}</div></details>` : ''}${footer || votes ? `<div class="message-footer">${footer ? `<span>${esc(footer)}</span>` : ''}${votes}</div>` : ''}</div>${actions}</article>`;
 	}
 	function recipients(chat, text) {
 		const handles = [
@@ -4758,6 +4773,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 						`[msg ${m.id.slice(0, 8)} ${who}: "${text.slice(0, 60)}${text.length > 60 ? '…' : ''}"] `
 					);
 				}
+			}
+			if (target.dataset.vote) {
+				const c = state.chats.find((x) => x.id === chatId);
+				const m = c?.messages.find((x) => x.id === target.dataset.voteMessage);
+				const handle = m && member(c, m.memberId)?.handle;
+				if (m)
+					insertText(
+						`${handle ? `@${handle} ` : ''}${target.dataset.vote === 'up' ? '👍 keep' : '👎 rejected'} [msg ${m.id.slice(0, 8)}]: `
+					);
 			}
 			if (target.dataset.copyMessage) {
 				const m = state.chats

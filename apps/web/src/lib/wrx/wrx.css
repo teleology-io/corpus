@@ -2532,6 +2532,9 @@ html.dark .wrx .terminal-slot {
 	background: var(--bg-hover);
 }
 .wrx .message-footer {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	font-size: 9px;
 	color: var(--muted);
 	margin-top: 6px;
@@ -5000,4 +5003,21 @@ body:has(.recording-bar) .wrx .review-card.fullscreen {
 }
 .wrx .welcome-setup .large {
 	margin-top: 0;
+}
+.wrx .message-footer .vote {
+	display: inline-flex;
+	padding: 2px;
+	opacity: 0.6;
+}
+.wrx .message-footer .vote:hover,
+.wrx .message-footer .vote[aria-pressed='true'] {
+	opacity: 1;
+	color: var(--foreground);
+}
+.wrx .message-footer .vote .icon {
+	width: 13px;
+	height: 13px;
+}
+.wrx .message.rejected .message-body > :not(.message-meta):not(.message-footer) {
+	opacity: 0.5;
 }

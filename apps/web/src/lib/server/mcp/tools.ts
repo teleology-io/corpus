@@ -24,7 +24,7 @@ import { agentForToken, host, knownProjects, saveAutomation, spawnThread } from 
 import { blockMarkdown, editNote, noteDocument } from './note-doc.js';
 import { memory } from './memory-tools.js';
 import { repo } from './repo-tools.js';
-import { thread } from './thread-tools.js';
+import { team, thread } from './thread-tools.js';
 import { tool as define, type Tool } from './protocol.js';
 
 export interface AgentCtx extends Ctx {
@@ -518,11 +518,13 @@ const conductor: Tool<AgentCtx>[] = [
 	})
 ];
 
-// A thread with project memory off gets no memory tools (repo_file leaves facts out too).
-export const toolsFor = (email: string, { memory: withMemory = true } = {}) => [
+// A thread with project memory off gets no memory tools (repo_file leaves facts out too). Only the
+// thread lead gets the team tools.
+export const toolsFor = (email: string, { memory: withMemory = true, lead = false } = {}) => [
 	...base,
 	...repo,
 	...thread,
+	...(lead ? team : []),
 	...automations,
 	...(withMemory ? memory : []),
 	...(conductorAllowed(email) ? conductor : [])

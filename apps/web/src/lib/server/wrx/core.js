@@ -1572,16 +1572,19 @@ export class Engine {
 		this.changed();
 		return chat;
 	}
-	addMember(chatId, input) {
+	// `by` is the lead when it added the agent itself (thread_add_agent). Such an agent works on one
+	// task: its prompts carry only the messages from its joining on, and the lead dismisses it after.
+	addMember(chatId, input, by = null) {
 		const chat = this.store.get('chats', chatId);
 		if (chat.members.length >= 12) throw new Error('A thread can have up to 12 agents');
 		const m = this.member(chat, input);
+		if (by) Object.assign(m, { addedBy: by.id, joinedAt: chat.messages.length });
 		chat.members.push(m);
-		if (input.lead) chat.leadId = m.id;
+		if (input.lead && !by) chat.leadId = m.id;
 		chat.messages.push({
 			id: id(),
 			role: 'system',
-			text: `${m.name} (@${m.handle}) joined the thread`,
+			text: `${m.name} (@${m.handle}) joined the thread${by ? `, added by @${by.handle}` : ''}`,
 			at: now()
 		});
 		this.changed();
@@ -1662,11 +1665,12 @@ export class Engine {
 		this.pump();
 		return chat;
 	}
-	removeMember(chatId, memberId) {
+	removeMember(chatId, memberId, by = null) {
 		const chat = this.store.get('chats', chatId);
 		const m = chat.members.find((x) => x.id === memberId);
 		if (!m) throw new Error('Agent not found in this thread');
-		if (m.status !== 'idle') throw new Error('Stop this agent before removing it');
+		if (m.status !== 'idle')
+			throw new Error(by ? `@${m.handle} is still working` : 'Stop this agent before removing it');
 		if (chat.members.length === 1) throw new Error('A thread needs at least one agent');
 		this.killSession(`${chat.id}:${m.id}`);
 		chat.members = chat.members.filter((x) => x !== m);
@@ -1674,7 +1678,7 @@ export class Engine {
 		chat.messages.push({
 			id: id(),
 			role: 'system',
-			text: `${m.name} (@${m.handle}) left the thread`,
+			text: `${m.name} (@${m.handle}) ${by ? `was dismissed by @${by.handle}` : 'left the thread'}`,
 			at: now()
 		});
 		this.changed();
@@ -2024,6 +2028,9 @@ export class Engine {
 	// tracked in member.held by run(), so they arrive complete on the member's next turn.
 	unseen(chat, member) {
 		const held = new Set(member.held);
+		// An agent the lead added sees only what came after it joined: the lead's brief, not the thread.
+		if (!member.sessionId && member.addedBy)
+			return chat.messages.slice(member.joinedAt).filter(done);
 		if (!member.sessionId)
 			// A fresh session has no memory of the member's own earlier replies, so include them too:
 			// everything after what the summary covers, at least RECENT_WITH_SUMMARY and at most
@@ -2059,7 +2066,8 @@ export class Engine {
 		const history = this.unseen(chat, member).filter((m) => m.text || m.role !== 'agent');
 		const transcript = promptTranscript(chat, history);
 		// The human's exact words from before the transcript, which the summary only paraphrases.
-		const earlier = first ? earlierHumanMessages(chat, history) : '';
+		const earlier = first && !member.addedBy ? earlierHumanMessages(chat, history) : '';
+		const lead = chat.members.find((m) => m.id === chat.leadId);
 		// Older thread messages are a tool call away when the agent has Corpus tools.
 		const olderHint =
 			this.mcpUrl && chat.corpusTools !== false
@@ -2080,6 +2088,9 @@ export class Engine {
 				? `You are ${member.name} (@${member.handle}), one of several AI agents collaborating with a human in a shared team thread named "${chat.title}" in Workbench, a Slack-like workspace chat.`
 				: `You are ${member.name} (@${member.handle}) in the Workbench team thread "${chat.title}".`,
 			member.role ? `Your role: ${member.role}` : '',
+			member.addedBy
+				? `@${lead?.handle || 'the lead'} added you for one task, so you see only the messages since you joined. Do exactly that task and stay inside the files it names; don't take on other work. If the brief is unclear, ask @${lead?.handle || 'the lead'} one specific question rather than guessing. End with a short report for @${lead?.handle || 'the lead'}: what changed (files), proof that it works, and anything left unresolved.`
+				: '',
 			MODE_PROMPTS[member.mode],
 			member.provider === 'codex'
 				? 'When a visual would help (mockups, ad creative, social posts, diagrams), create it with your built-in image generation tool. Every image you generate is posted to this thread automatically so teammates and the human can see it; refer to it in words rather than by file path.'
@@ -2090,6 +2101,9 @@ export class Engine {
 			`Thread members:\n${roster}`,
 			first
 				? "How this thread works:\n- Write like a teammate in Slack: concise, direct, Markdown allowed.\n- @mention a teammate's handle when you need them to act or answer. Every agent you mention starts after your reply; several mentioned agents may work at the same time. Do not mention anyone just to acknowledge or thank them.\n- Use @all only when every agent truly needs to respond.\n- Address the human as @you, and ask @you when a decision needs a human.\n- Other agents may be working in parallel with you; you only see their replies once they finish. When @you writes 👎 with a [msg <id>] reference, they reject that message: don't carry out its plan or build on its images or code, and redo or drop it as they say; 👍 means keep it and build on it. Teammates in this thread may be editing the same checkout at the same time as you: re-read a file right before you change it, edit in place rather than rewriting whole files, never revert or reformat changes you didn't make, and if you commit, stage only your own files by path (never `git add -A` or `git add .`). Never claim work you have not done."
+				: '',
+			first && this.mcpUrl && chat.corpusTools !== false && member.id === chat.leadId
+				? 'As thread lead you can add a focused agent for a self-contained task with thread_add_agent (it sees only your brief, not this thread) and must dismiss it with thread_dismiss_agent once it has reported. Do small tasks yourself; adding an agent costs a fresh context.'
 				: '',
 			first && this.mcpUrl && chat.corpusTools !== false
 				? `${REPO_INDEX_HINT}${chat.memory === false ? '' : `\n${MEMORY_HINT}`}`
@@ -2111,13 +2125,13 @@ export class Engine {
 			first && this.store.state.rules
 				? `The human's global rules, for every project: follow them unless the human says otherwise in this thread.\n${this.store.state.rules}`
 				: '',
-			first && chat.memory !== false
+			first && chat.memory !== false && !member.addedBy
 				? this.memoryContext(w, memoryQuery, this.mcpUrl && chat.corpusTools !== false, member)
 				: '',
-			first && chat.summary
+			first && chat.summary && !member.addedBy
 				? `Summary of the thread so far (older messages are not shown; ${olderHint}). It is written by a model and can lag behind or miss an answer: before you raise an open question or redo a task from it, check the human's own words and the latest messages below${this.mcpUrl && chat.corpusTools !== false ? ', and thread_search for it' : ''}. If it was answered, approved or done there, treat it as settled and don't bring it up again:\n${chat.summary}`
 				: '',
-			first && !chat.summary && history.length < chat.messages.length - 1
+			first && !chat.summary && !member.addedBy && history.length < chat.messages.length - 1
 				? `Older messages are not shown; ${olderHint}.`
 				: '',
 			earlier

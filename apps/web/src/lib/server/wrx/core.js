@@ -912,6 +912,29 @@ export class Engine {
 		this.changed();
 		return project;
 	}
+	// Looks again at whether a project is a Git repository, after `git init` in a plain folder (or the
+	// .git folder going away), and refreshes its main workspace's branch.
+	async reloadProject(projectId) {
+		const project = this.store.get('projects', projectId);
+		if (!fs.existsSync(project.path)) throw new Error(`${project.path} no longer exists`);
+		const repository = await repositoryRoot(project.path);
+		if (repository && repository !== project.path)
+			throw new Error(
+				`This folder is inside the repository ${repository}. Remove the project and add that repository instead.`
+			);
+		if (repository) delete project.folder;
+		else project.folder = true;
+		const main = this.store.state.workspaces.find(
+			(w) => w.projectId === project.id && w.path === project.path
+		);
+		if (main)
+			main.branch = repository
+				? (await command('git', ['-C', project.path, 'branch', '--show-current'])) ||
+					'detached HEAD'
+				: FOLDER_BRANCH;
+		this.changed();
+		return { git: !!repository };
+	}
 	async workspace(input) {
 		const project = this.store.get('projects', input.projectId);
 		const name = requireText(input.name, 'Workspace name');

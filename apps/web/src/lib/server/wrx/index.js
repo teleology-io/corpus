@@ -730,6 +730,9 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			case 'environment-delete':
 				result = await engine.deleteEnvironment(body.environmentId);
 				break;
+			case 'project-reload':
+				result = await engine.reloadProject(body.projectId);
+				break;
 			case 'project-delete':
 				result = await engine.deleteProject(body.projectId);
 				break;

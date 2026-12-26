@@ -222,7 +222,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		return projects
 			.map(
 				(p) =>
-					`<div class="project-label">${icon('code')}<span>${esc(p.name)}</span>${sheet ? '' : `<button class="row-delete" data-delete-project="${p.id}" title="Remove project" aria-label="Remove project ${esc(p.name)}">${icon('trash')}</button>`}</div>${state.workspaces
+					`<div class="project-label">${icon('code')}<span>${esc(p.name)}</span>${sheet ? '' : `<button class="row-delete row-reload" data-reload-project="${p.id}" title="Reload project: look again for Git and project settings" aria-label="Reload project ${esc(p.name)}">${icon('refresh')}</button><button class="row-delete" data-delete-project="${p.id}" title="Remove project" aria-label="Remove project ${esc(p.name)}">${icon('trash')}</button>`}</div>${state.workspaces
 						.filter((x) => x.projectId === p.id)
 						.map((x) => {
 							const chats = state.chats.filter((c) => c.workspaceId === x.id);
@@ -4602,6 +4602,12 @@ export function mountWrx(root, { onSidebar } = {}) {
 			if (target.dataset.member) await editMember(target.dataset.member);
 			if (target.dataset.deleteChat) deleteChat(target.dataset.deleteChat);
 			if (target.dataset.deleteProject) deleteProject(target.dataset.deleteProject);
+			if (target.dataset.reloadProject)
+				api('project-reload', { projectId: target.dataset.reloadProject }).then(
+					({ git }) =>
+						toast(git ? 'Reloaded: Git repository found' : 'Reloaded: plain folder, no Git'),
+					(error) => toast(error.message, 'error')
+				);
 			if (target.dataset.menu) applyMenu(Number(target.dataset.menu));
 			if (target.dataset.reply) insertText(`@${target.dataset.reply} `);
 			// A short reference an agent opens with thread_read({ message }); the excerpt tells you which it is.

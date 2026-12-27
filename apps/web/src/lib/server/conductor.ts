@@ -880,7 +880,11 @@ async function openPr(
 			repo: pushed.repo,
 			diff: await conductorDiff(userId, r.workspaceId, r.base),
 			related
-		});
+		}).then((text) =>
+			pushed.warnings.length
+				? `${text}\n\n**Flagged by Conductor:**\n${pushed.warnings.map((x: string) => `- ${x}`).join('\n')}`
+				: text
+		);
 		if (r.pr) {
 			// Sent back and finished again: the description follows the new diff.
 			await updatePullBody(await githubToken(userId), r.pr, body).catch((e) =>

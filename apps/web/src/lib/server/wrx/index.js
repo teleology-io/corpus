@@ -1466,31 +1466,117 @@ export function conductorSend(userId, chatId, text) {
 }
 
 /**
- * Commits and pushes what the agent left in one worktree. `changed: false` when the branch has nothing
- * beyond its base, so a repository the agent didn't touch gets no PR.
+ * Commits what the agent left in one worktree, merges in its base, checks the diff and pushes.
+ * `changed: false` when the branch has nothing beyond its base, so a repository the agent didn't
+ * touch gets no PR. `warnings` are for the PR description; a conflict or a secret throws.
  */
 export async function conductorPush(userId, workspaceId, message, base) {
-	const { engine, store } = host(userId);
-	const w = store.get('workspaces', workspaceId);
+	const w = host(userId).store.get('workspaces', workspaceId);
 	const git = (args, timeout = 120000) =>
 		command('git', args, {
 			cwd: w.path,
 			timeout,
 			env: { ...agentEnv(), GIT_TERMINAL_PROMPT: '0' }
+		}).catch((e) => {
+			throw new Error(String(e.stderr || e.stdout || e.message).trim() || 'Git failed');
 		});
 	const remote = await git(['remote', 'get-url', 'origin']).catch(() => '');
-	const result = { repo: githubRepo(remote), branch: w.branch, changed: true };
+	const result = { repo: githubRepo(remote), branch: w.branch, changed: true, warnings: [] };
 	if (await git(['status', '--porcelain']).catch(() => '')) {
-		const r = await engine.commit(workspaceId, message);
-		if (!r.pushed) throw new Error(r.reason || 'Push failed');
-		return result;
+		await git(['add', '-A', '--', '.']);
+		await git(['commit', '-m', message]);
+	}
+	// Bring in what landed on the base since the branch started, so the PR merges cleanly. A merge,
+	// not a rebase: the branch may already be on GitHub, and a merge never needs a force push.
+	if (base && remote) {
+		await git(['fetch', '--quiet', 'origin', base], 180000).catch(() => '');
+		const upstream = `origin/${base}`;
+		const behind = await git(['rev-list', '--count', `HEAD..${upstream}`]).catch(() => '0');
+		if (Number(behind) > 0)
+			try {
+				await git(['merge', '--no-edit', upstream]);
+			} catch (e) {
+				const conflicts = await git(['diff', '--name-only', '--diff-filter=U']).catch(() => '');
+				await git(['merge', '--abort']).catch(() => '');
+				throw new Error(
+					conflicts
+						? `Your branch conflicts with ${base} in: ${conflicts.split('\n').join(', ')}. Merge ${upstream} into your branch (git merge ${upstream}), resolve the conflicts keeping both sides' intent, and run the checks again.`
+						: `Merging ${upstream} into your branch failed: ${e.message}`,
+					{ cause: e }
+				);
+			}
 	}
 	const from = await baseRef(git, base);
 	const ahead = Number(await git(['rev-list', '--count', `${from}..HEAD`]).catch(() => '1'));
 	if (!ahead) return { ...result, changed: false };
+	result.warnings = await reviewDiff(git, from);
 	// The agent may have committed itself; make sure the branch is on the remote.
 	await git(['push', '-u', 'origin', 'HEAD'], 180000);
 	return result;
+}
+
+// Lines that look like credentials. A match stops the push: once on GitHub a secret counts as leaked.
+const SECRETS = [
+	/AKIA[0-9A-Z]{16}/,
+	/-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/,
+	/\bgh[pousr]_[A-Za-z0-9]{36,}/,
+	/\bgithub_pat_[A-Za-z0-9_]{40,}/,
+	/\bxox[abpors]-[A-Za-z0-9-]{10,}/,
+	/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}/,
+	/\bsk_live_[A-Za-z0-9]{20,}/
+];
+const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$/i;
+const LOCKFILES =
+	/(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|Gemfile\.lock|composer\.lock|go\.sum)$/;
+
+/**
+ * Cheap checks on what's about to leave the machine. Secrets and committed .env files throw, which
+ * goes back to the agent; the rest are warnings for the PR description.
+ */
+async function reviewDiff(git, from) {
+	const range = `${from}...HEAD`;
+	const files = (await git(['diff', '--name-status', range]).catch(() => ''))
+		.split('\n')
+		.filter(Boolean)
+		.map((l) => {
+			const [status, ...paths] = l.split('\t');
+			return { status: status[0], path: paths.at(-1) };
+		});
+	const envFiles = files.filter(
+		(f) =>
+			f.status !== 'D' &&
+			/(^|\/)\.env(\.[\w-]+)?$/.test(f.path) &&
+			!/\.(example|sample|template)$/.test(f.path)
+	);
+	if (envFiles.length)
+		throw new Error(
+			`Your branch commits ${envFiles.map((f) => f.path).join(', ')}, which usually holds secrets. Remove it from the branch (it's in a local commit, so amend or reset that commit) and add it to .gitignore.`
+		);
+	const added = (await git(['diff', '--unified=0', range], 60000).catch(() => ''))
+		.split('\n')
+		.filter((l) => l.startsWith('+') && !l.startsWith('+++'));
+	const secret = added.find((l) => SECRETS.some((p) => p.test(l)));
+	if (secret)
+		throw new Error(
+			`Your branch adds what looks like a secret: ${secret.slice(1, 60).trim()}… Remove it from the code and from the branch history (it's only in local commits, so amend or reset them), read it from the environment instead, and finish again.`
+		);
+	const warnings = [];
+	const deletedTests = files.filter((f) => f.status === 'D' && TEST_FILE.test(f.path));
+	if (deletedTests.length)
+		warnings.push(`Deletes test files: ${deletedTests.map((f) => f.path).join(', ')}`);
+	if (
+		added.some((l) =>
+			/\b(it|test|describe)\.(only|skip)\(|\bxit\(|@pytest\.mark\.skip|t\.Skip\(/.test(l)
+		)
+	)
+		warnings.push('Adds a skipped or focused test (.skip, .only or similar)');
+	const locks = files.filter((f) => LOCKFILES.test(f.path));
+	const manifests = files.filter((f) =>
+		/(^|\/)(package\.json|Cargo\.toml|pyproject\.toml|Gemfile|composer\.json|go\.mod)$/.test(f.path)
+	);
+	if (locks.length && !manifests.length)
+		warnings.push(`Changes ${locks.map((f) => f.path).join(', ')} without a dependency change`);
+	return warnings;
 }
 
 // What a ticket branch is compared with: origin's copy of its base when there is one, since the local

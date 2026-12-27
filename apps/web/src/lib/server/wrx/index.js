@@ -1447,10 +1447,14 @@ export async function conductorPush(userId, workspaceId, message, base) {
 	if (base && remote) {
 		await git(['fetch', '--quiet', 'origin', base], 180000).catch(() => '');
 		const upstream = `origin/${base}`;
-		const behind = await git(['rev-list', '--count', `HEAD..${upstream}`]).catch(() => '0');
-		if (Number(behind) > 0)
+		const behind = Number(await git(['rev-list', '--count', `HEAD..${upstream}`]).catch(() => '0'));
+		if (behind > 0)
 			try {
 				await git(['merge', '--no-edit', upstream]);
+				// Conductor's checks ran on the agent's tree, before this merge.
+				result.warnings.push(
+					`Merged ${behind} new commit${behind === 1 ? '' : 's'} from ${base} after Conductor's checks ran, so only CI has checked the merged result`
+				);
 			} catch (e) {
 				const conflicts = await git(['diff', '--name-only', '--diff-filter=U']).catch(() => '');
 				await git(['merge', '--abort']).catch(() => '');
@@ -1465,7 +1469,7 @@ export async function conductorPush(userId, workspaceId, message, base) {
 	const from = await baseRef(git, base);
 	const ahead = Number(await git(['rev-list', '--count', `${from}..HEAD`]).catch(() => '1'));
 	if (!ahead) return { ...result, changed: false };
-	result.warnings = await reviewDiff(git, from);
+	result.warnings.push(...(await reviewDiff(git, from)));
 	// The agent may have committed itself; make sure the branch is on the remote.
 	await git(['push', '-u', 'origin', 'HEAD'], 180000);
 	return result;
@@ -1498,15 +1502,16 @@ async function reviewDiff(git, from) {
 			const [status, ...paths] = l.split('\t');
 			return { status: status[0], path: paths.at(-1) };
 		});
+	// Only .env files the base doesn't track: many repos commit ones like .env.development on purpose.
 	const envFiles = files.filter(
 		(f) =>
-			f.status !== 'D' &&
+			['A', 'R', 'C'].includes(f.status) &&
 			/(^|\/)\.env(\.[\w-]+)?$/.test(f.path) &&
 			!/\.(example|sample|template)$/.test(f.path)
 	);
 	if (envFiles.length)
 		throw new Error(
-			`Your branch commits ${envFiles.map((f) => f.path).join(', ')}, which usually holds secrets. Remove it from the branch (it's in a local commit, so amend or reset that commit) and add it to .gitignore.`
+			`Your branch adds ${envFiles.map((f) => f.path).join(', ')}, which usually holds secrets. Remove it from the branch (it's in a local commit, so amend or reset that commit) and add it to .gitignore.`
 		);
 	const added = (await git(['diff', '--unified=0', range], 60000).catch(() => ''))
 		.split('\n')

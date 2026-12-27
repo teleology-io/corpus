@@ -507,7 +507,7 @@ const conductor: Tool<AgentCtx>[] = [
 	tool({
 		name: 'conductor_create',
 		description:
-			"Create a Conductor ticket: a piece of work agents can do start to finish in its own worktree, ending in a PR. Only when the human asked for it, or to hand off a self-contained piece of work the human agreed to. The card lives in Corpus; no Linear or GitHub issue is made. Write the body as a ticket: the goal, what is out of scope, and how to tell it is done. repoPaths are absolute repository paths (this thread's repository is a good default); start: true starts its agents straight away. If an open card already has this title, nothing is created and that card is returned. Check conductor_list for the same work under another title first.",
+			"Create a Conductor ticket: a piece of work agents can do start to finish in its own worktree, ending in a PR. Only when the human asked for it, or to hand off a self-contained piece of work the human agreed to. The card lives in Corpus; no Linear or GitHub issue is made. Write the body as a ticket: the goal, what is out of scope, and how to tell it is done. repoPaths are absolute repository paths (this thread's repository is a good default); start: true starts its agents straight away. If an open card already has this title, nothing is created and that card is returned; if nobody started it yet it takes these repositories and starts when start is true. Check conductor_list for the same work under another title first.",
 		write: true,
 		input: z.object({
 			title: z.string().trim().min(1).max(300),

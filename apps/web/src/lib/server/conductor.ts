@@ -319,7 +319,15 @@ function blocker(
 			if (!(row?.meta as TicketMeta | undefined)?.escalated) {
 				await patchMeta(c.id, { escalated: true, blocked: null });
 				await log(userId, c.id, 'escalated', `Handed to a fresh agent: ${b.reason}`);
-				await startTicket(userId, c.id, [], '', b.reason);
+				await startTicket(userId, c.id, [], '', b.reason).catch((e) =>
+					needsYou(
+						userId,
+						c.id,
+						title,
+						`${blocked}; a fresh agent couldn’t start: ${(e as { body?: { message?: string } }).body?.message ?? (e instanceof Error ? e.message : e)}`,
+						b
+					)
+				);
 				return;
 			}
 			await needsYou(userId, c.id, title, blocked, b);
@@ -457,13 +465,26 @@ async function syncWorking(userId: string) {
 	return all.length;
 }
 
-/** Tickets whose agents are at work (running or waiting for a turn), toward the machine limit. */
+// Tickets between startTicket's limit check and its chatId landing, so two Starts at once can't
+// both take the last slot. Keyed `${userId}/${cardId}`.
+const starting: Set<string> = ((
+	globalThis as { __conductorStarting?: Set<string> }
+).__conductorStarting ??= new Set());
+
+/**
+ * Tickets holding a slot under the machine limit: every working ticket with a live thread that isn't
+ * waiting on you, so the gaps between turns (checks, push, CI) don't free its slot.
+ */
 const runningTickets = (
 	userId: string,
-	rows: { card: { column: string; chatId: string | null } }[]
+	rows: { card: { column: string; chatId: string | null; meta: unknown } }[]
 ) =>
-	rows.filter((r) => r.card.column === 'working' && conductorChat(userId, r.card.chatId!)?.running)
-		.length;
+	rows.filter(
+		(r) =>
+			r.card.column === 'working' &&
+			!(r.card.meta as TicketMeta).blocked &&
+			conductorChat(userId, r.card.chatId!)
+	).length + [...starting].filter((k) => k.startsWith(`${userId}/`)).length;
 
 /** Seeds cards for new work, moves reviews along, and returns the board with recent activity. */
 export async function board(userId: string) {
@@ -649,7 +670,8 @@ function ticketAgent(
 	const prs = reposOf(meta).flatMap((r) => (r.pr ? [r.pr] : []));
 	// Ready cards are still watched for review comments, less often than working ones.
 	if (column === 'ready') {
-		if (snap && !snap.running && prs.length && Date.now() - (meta.ciCheckedAt ?? 0) > 180_000)
+		// No thread (deleted) still counts: merging its PRs must move it to Done.
+		if (!snap?.running && prs.length && Date.now() - (meta.ciCheckedAt ?? 0) > 180_000)
 			background(c.id, () => checkPrs(userId, c, i.title, fixes, prs, meta, false));
 		return out;
 	}
@@ -663,6 +685,9 @@ function ticketAgent(
 				key: `gone:${c.chatId}`
 			});
 		}
+		// Its PRs can still be merged or closed, which makes it Done.
+		if (prs.length && Date.now() - (meta.ciCheckedAt ?? 0) > 180_000)
+			background(c.id, () => checkPrs(userId, c, i.title, fixes, prs, meta, false));
 		return out;
 	}
 	if (snap.running && snap.quietMs > STALL_MS) {
@@ -755,9 +780,10 @@ function ticketAgent(
 						fix: [
 							'You said this ticket is done, but Conductor ran the project checks in your worktree(s) and these failed:',
 							...failed.map(
-								(x) => `\n### ${x.repo}: \`${x.command}\`\n\`\`\`\n${x.output}\n\`\`\``
+								(x) =>
+									`\n### ${x.repo}, check \`${x.name}\`: \`${x.command}\`\n\`\`\`\n${x.output}\n\`\`\``
 							),
-							'\nFix them and run them again yourself. If a check also fails on the base branch without your change, show that (for example `git stash`, run it, `git stash pop`) and add a line `KNOWN FAILING: <check name>` above your closing line; Conductor then skips it and says so in the PR.'
+							'\nFix them and run them again yourself. If a check also fails on the base branch without your change, show that (for example `git stash`, run it, `git stash pop`) and add a line `KNOWN FAILING: <check name, as in the headings above>` above your closing line; Conductor then skips it and says so in the PR.'
 						]
 							.join('\n')
 							.slice(0, 20_000),
@@ -806,9 +832,10 @@ function ticketAgent(
 		});
 		return out;
 	}
-	if (prs.length && !meta.blocked && Date.now() - (meta.ciCheckedAt ?? 0) > 60_000)
+	// While it waits on you, only PR feedback and merges are watched (less often), not CI.
+	if (prs.length && Date.now() - (meta.ciCheckedAt ?? 0) > (meta.blocked ? 180_000 : 60_000))
 		background(c.id, () =>
-			checkPrs(userId, c, i.title, fixes, prs, meta, readyWhen === 'ci_green')
+			checkPrs(userId, c, i.title, fixes, prs, meta, readyWhen === 'ci_green' && !meta.blocked)
 		);
 	return out;
 }
@@ -1135,7 +1162,7 @@ export async function startTicket(
 	// Relaunches and fresh agents reuse a ticket's slot, so they never queue.
 	if (!previous.length && !fromQueue) {
 		const working = await db
-			.select({ column: card.column, chatId: card.chatId })
+			.select({ column: card.column, chatId: card.chatId, meta: card.meta })
 			.from(card)
 			.where(
 				and(
@@ -1172,162 +1199,172 @@ export async function startTicket(
 				'you'
 			);
 			watch(userId);
-			return;
+			return 'queued' as const;
 		}
 	}
-	const prs = previous.flatMap((r) => (r.pr ? [`${r.pr.repo}#${r.pr.number}`] : []));
-	const description = row.card.itemId
-		? await itemPreview(userId, row.card.itemId)
-				.then((p) => p?.body ?? '')
-				.catch(() => '')
-		: (row.card.body ?? '');
-	// What each repository is, so the agent knows where a change belongs.
-	const repoLines = (previous.length ? previous.map((r) => r.path).filter(Boolean) : chosen).map(
-		(p) => {
-			const r = available.find((x) => x.path === p);
-			const name = r?.name ?? p.split('/').pop();
-			return `- ${name}${r?.note ? `: ${r.note}` : ''} (${p})`;
-		}
-	);
-	const prompt = [
-		`Work this ticket${tref ? ` (${tref})` : ''}: ${row.title}`,
-		...(ticketUrl ? [ticketUrl] : []),
-		// Workbench wakes every @handle in a message; a ticket mentioning someone must not start an agent,
-		// so break each @handle with a zero-width space.
-		...(description
-			? ['', 'Description:', description.slice(0, 20000).replace(/@(?=[a-z0-9])/gi, '@\u200b')]
-			: []),
-		// The human's own words at Start: a plan or a sharper definition.
-		...(kickoff.trim()
-			? [
-					'',
-					'From the human, word for word (follow it over the description where they differ):',
-					kickoff
-						.trim()
-						.slice(0, 20000)
-						.replace(/@(?=[a-z0-9])/gi, '@\u200b')
-				]
-			: []),
-		...(repoLines.length
-			? [
-					'',
-					`Repositories for this ticket (the first is your working directory; edit the others in their worktrees as listed in your context):`,
-					...repoLines
-				]
-			: []),
-		'',
-		'Start with a short spec in your first reply, before editing: what is in scope, what is explicitly',
-		'out, the acceptance criteria, and how you will check each one. Base it on the ticket and the code.',
-		'Only if something is genuinely unclear (you could build the wrong thing, or it needs a product',
-		'call), stop there and end with `CONDUCTOR: BLOCKED` followed by all your questions at once. A',
-		'reasonable assumption is not a question: note it in the spec and carry on without waiting.',
-		'',
-		'Then implement it. Inspect the code first and keep the change focused. Before your first turn,',
-		'Conductor copied the main checkout’s gitignored .env files into your worktree(s) and ran the',
-		'dependency install their lockfiles imply; if something is still missing, set it up yourself.',
-		'Other tickets run on this machine at the same time: start any dev server or preview on $PORT',
-		'(it and the 9 ports after it are yours; pass it as a flag, e.g. --port $PORT, to tools that',
-		'ignore the variable), run it in the background, and stop it when you are done.',
-		'You have full shell access: run the tests, type checks and builds that cover your change, and fix',
-		'what fails before you finish. When you finish, Conductor runs the project type check, lint and',
-		'tests itself and sends failures back to you. Commit if you like, but stay on your branch and do not push, open',
-		`PRs or touch other branches: Conductor pushes and opens the PR (${readyWhen === 'draft_pr' ? 'as a draft' : 'ready for review'}) once you finish.`,
-		...(previous.length
-			? [
-					'',
-					stuck
-						? `A previous agent on this ticket got stuck and was replaced by you: ${stuck}`
-						: 'A previous agent thread on this ticket was removed.',
-					`Its changes may already be in these worktrees${prs.length ? ` and in ${prs.join(', ')}` : ''}. Review what is already changed (git diff against the base branch) and continue from there.`,
-					...(stuck
-						? ['Take a fresh look rather than repeating what it tried: find the root cause first.']
-						: [])
-				]
-			: []),
-		...(preReview
-			? [
-					'',
-					// In code spans so this opening message wakes only the Builder, not the reviewers.
-					'Only once your change is done and checked, ask `@integrator` and `@breaker` to review, in one',
-					'message that mentions them (plain @mentions, not in code formatting). List every file you',
-					'changed (absolute paths) and what each change does; they can read files but cannot run git.',
-					'Address what they raise, or say why not. Ask them to look again only after significant changes.',
-					'You have the last word: never end the thread on their reply.'
-				]
-			: []),
-		'',
-		'End your final reply with a short summary of what changed and each acceptance criterion with how',
-		'you checked it (the command and its result), then a last line that is exactly',
-		'`CONDUCTOR: DONE`. If you need a decision from the human instead, end with',
-		'`CONDUCTOR: BLOCKED <your question>`.'
-	].join('\n');
-	let started;
+	// Holds the slot from here (no await since the check) until the chatId is written.
+	const slot = `${userId}/${cardId}`;
+	if (!previous.length) starting.add(slot);
 	try {
-		started = await conductorStart(userId, {
-			repoPaths: chosen,
-			workspaceIds: previous.map((r) => r.workspaceId),
-			branch: `conductor/${
-				(tref ?? row.title)
-					.toLowerCase()
-					.replace(/[^a-z0-9]+/g, '-')
-					.replace(/^-+|-+$/g, '')
-					.slice(0, 40) || 'ticket'
-			}-${cardId.slice(0, 6)}`,
-			title: tref ? `${tref} ${row.title}` : row.title,
-			prompt,
-			team: ticketTeam(userId, preReview)
-		});
-	} catch (e) {
-		error(400, e instanceof Error ? e.message : 'Couldn’t start agents');
-	}
-	if (!started.repos) {
+		const prs = previous.flatMap((r) => (r.pr ? [`${r.pr.repo}#${r.pr.number}`] : []));
+		const description = row.card.itemId
+			? await itemPreview(userId, row.card.itemId)
+					.then((p) => p?.body ?? '')
+					.catch(() => '')
+			: (row.card.body ?? '');
+		// What each repository is, so the agent knows where a change belongs.
+		const repoLines = (previous.length ? previous.map((r) => r.path).filter(Boolean) : chosen).map(
+			(p) => {
+				const r = available.find((x) => x.path === p);
+				const name = r?.name ?? p.split('/').pop();
+				return `- ${name}${r?.note ? `: ${r.note}` : ''} (${p})`;
+			}
+		);
+		const prompt = [
+			`Work this ticket${tref ? ` (${tref})` : ''}: ${row.title}`,
+			...(ticketUrl ? [ticketUrl] : []),
+			// Workbench wakes every @handle in a message; a ticket mentioning someone must not start an agent,
+			// so break each @handle with a zero-width space.
+			...(description
+				? ['', 'Description:', description.slice(0, 20000).replace(/@(?=[a-z0-9])/gi, '@\u200b')]
+				: []),
+			// The human's own words at Start: a plan or a sharper definition.
+			...(kickoff.trim()
+				? [
+						'',
+						'From the human, word for word (follow it over the description where they differ):',
+						kickoff
+							.trim()
+							.slice(0, 20000)
+							.replace(/@(?=[a-z0-9])/gi, '@\u200b')
+					]
+				: []),
+			...(repoLines.length
+				? [
+						'',
+						`Repositories for this ticket (the first is your working directory; edit the others in their worktrees as listed in your context):`,
+						...repoLines
+					]
+				: []),
+			'',
+			'Start with a short spec in your first reply, before editing: what is in scope, what is explicitly',
+			'out, the acceptance criteria, and how you will check each one. Base it on the ticket and the code.',
+			'Only if something is genuinely unclear (you could build the wrong thing, or it needs a product',
+			'call), stop there and end with `CONDUCTOR: BLOCKED` followed by all your questions at once. A',
+			'reasonable assumption is not a question: note it in the spec and carry on without waiting.',
+			'',
+			'Then implement it. Inspect the code first and keep the change focused. Before your first turn,',
+			'Conductor copied the main checkout’s gitignored .env files into your worktree(s) and ran the',
+			'dependency install their lockfiles imply; if something is still missing, set it up yourself.',
+			'Other tickets run on this machine at the same time: start any dev server or preview on $PORT',
+			'(it and the 9 ports after it are yours; pass it as a flag, e.g. --port $PORT, to tools that',
+			'ignore the variable), run it in the background, and stop it when you are done.',
+			'You have full shell access: run the tests, type checks and builds that cover your change, and fix',
+			'what fails before you finish. When you finish, Conductor runs the project type check, lint and',
+			'tests itself and sends failures back to you. Commit if you like, but stay on your branch and do not push, open',
+			`PRs or touch other branches: Conductor pushes and opens the PR (${readyWhen === 'draft_pr' ? 'as a draft' : 'ready for review'}) once you finish.`,
+			...(previous.length
+				? [
+						'',
+						stuck
+							? `A previous agent on this ticket got stuck and was replaced by you: ${stuck}`
+							: 'A previous agent thread on this ticket was removed.',
+						`Its changes may already be in these worktrees${prs.length ? ` and in ${prs.join(', ')}` : ''}. Review what is already changed (git diff against the base branch) and continue from there.`,
+						...(stuck
+							? [
+									'Take a fresh look rather than repeating what it tried: find the root cause first.'
+								]
+							: [])
+					]
+				: []),
+			...(preReview
+				? [
+						'',
+						// In code spans so this opening message wakes only the Builder, not the reviewers.
+						'Only once your change is done and checked, ask `@integrator` and `@breaker` to review, in one',
+						'message that mentions them (plain @mentions, not in code formatting). List every file you',
+						'changed (absolute paths) and what each change does; they can read files but cannot run git.',
+						'Address what they raise, or say why not. Ask them to look again only after significant changes.',
+						'You have the last word: never end the thread on their reply.'
+					]
+				: []),
+			'',
+			'End your final reply with a short summary of what changed and each acceptance criterion with how',
+			'you checked it (the command and its result), then a last line that is exactly',
+			'`CONDUCTOR: DONE`. If you need a decision from the human instead, end with',
+			'`CONDUCTOR: BLOCKED <your question>`.'
+		].join('\n');
+		let started;
+		try {
+			started = await conductorStart(userId, {
+				repoPaths: chosen,
+				workspaceIds: previous.map((r) => r.workspaceId),
+				branch: `conductor/${
+					(tref ?? row.title)
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/g, '-')
+						.replace(/^-+|-+$/g, '')
+						.slice(0, 40) || 'ticket'
+				}-${cardId.slice(0, 6)}`,
+				title: tref ? `${tref} ${row.title}` : row.title,
+				prompt,
+				team: ticketTeam(userId, preReview)
+			});
+		} catch (e) {
+			error(400, e instanceof Error ? e.message : 'Couldn’t start agents');
+		}
+		if (!started.repos) {
+			await db
+				.update(card)
+				.set({ column: 'working', chatId: started.chatId })
+				.where(eq(card.id, cardId));
+			await patchMeta(cardId, {
+				blocked: null,
+				handledAt: null,
+				autoFixes: 0,
+				...(stuck ? {} : { escalated: false })
+			});
+			watch(userId);
+			await log(
+				userId,
+				cardId,
+				'started',
+				stuck
+					? 'A fresh agent took over in the same worktrees'
+					: 'Relaunched the conversation in the same worktrees',
+				stuck ? 'conductor' : 'you'
+			);
+			return 'started' as const;
+		}
 		await db
 			.update(card)
-			.set({ column: 'working', chatId: started.chatId })
+			.set({
+				column: 'working',
+				chatId: started.chatId,
+				prUrl: null,
+				meta: {
+					...(source ? { source } : {}),
+					workspaceId: started.repos[0].workspaceId,
+					repos: started.repos,
+					ticketBody: description.slice(0, 6000) || null,
+					blocked: null,
+					summary: null,
+					handledAt: null
+				} satisfies TicketMeta
+			})
 			.where(eq(card.id, cardId));
-		await patchMeta(cardId, {
-			blocked: null,
-			handledAt: null,
-			autoFixes: 0,
-			...(stuck ? {} : { escalated: false })
-		});
-		watch(userId);
 		await log(
 			userId,
 			cardId,
 			'started',
-			stuck
-				? 'A fresh agent took over in the same worktrees'
-				: 'Relaunched the conversation in the same worktrees',
-			stuck ? 'conductor' : 'you'
+			`Agents started in ${started.repos.map((r: RepoMeta) => r.name).join(', ')}`,
+			'you'
 		);
-		return;
+		watch(userId);
+		return 'started' as const;
+	} finally {
+		starting.delete(slot);
 	}
-	await db
-		.update(card)
-		.set({
-			column: 'working',
-			chatId: started.chatId,
-			prUrl: null,
-			meta: {
-				...(source ? { source } : {}),
-				workspaceId: started.repos[0].workspaceId,
-				repos: started.repos,
-				ticketBody: description.slice(0, 6000) || null,
-				blocked: null,
-				summary: null,
-				handledAt: null
-			} satisfies TicketMeta
-		})
-		.where(eq(card.id, cardId));
-	await log(
-		userId,
-		cardId,
-		'started',
-		`Agents started in ${started.repos.map((r: RepoMeta) => r.name).join(', ')}`,
-		'you'
-	);
-	watch(userId);
 }
 
 /**
@@ -1483,12 +1520,45 @@ export async function createCard(
 	const existing = (await board(userId)).cards.find(
 		(c) => c.column !== 'done' && same(c.title) === same(input.title)
 	);
-	if (existing) return { id: existing.id, column: existing.column, created: false };
 	if (input.repoPaths?.length) {
 		const allowed = new Set(
 			(await availableRepos(userId, await conductorSettings(userId))).map((r) => r.path)
 		);
 		if (input.repoPaths.some((p) => !allowed.has(p))) error(400, 'Unknown repository');
+	}
+	if (existing) {
+		// Only a ticket nobody started yet takes the new input: a Linear pick matches the Inbox card
+		// Conductor seeded for that issue, and a retry matches the card a failed start left behind.
+		if (
+			existing.kind !== 'ticket' ||
+			existing.chatId ||
+			existing.queued ||
+			!['inbox', 'today'].includes(existing.column)
+		)
+			return { id: existing.id, column: existing.column, created: false, started: false };
+		await patchMeta(existing.id, {
+			...(input.source ? { source: input.source } : {}),
+			...(input.repoPaths?.length ? { repoPaths: input.repoPaths } : {}),
+			...(input.kickoff?.trim() ? { kickoff: input.kickoff.trim() } : {})
+		});
+		if (input.start) {
+			const how = await startTicket(
+				userId,
+				existing.id,
+				input.repoPaths ?? [],
+				input.kickoff ?? ''
+			);
+			return {
+				id: existing.id,
+				column: 'working' as Column,
+				created: false,
+				started: true,
+				queued: how === 'queued'
+			};
+		}
+		if (existing.column !== input.column)
+			await db.update(card).set({ column: input.column }).where(eq(card.id, existing.id));
+		return { id: existing.id, column: input.column, created: false, started: false };
 	}
 	const meta = {
 		...(input.source ? { source: input.source } : {}),
@@ -1508,10 +1578,16 @@ export async function createCard(
 		.returning({ id: card.id });
 	await log(userId, row!.id, 'created', `Created in ${LABEL[input.column]}`, actor);
 	if (input.start) {
-		await startTicket(userId, row!.id);
-		return { id: row!.id, column: 'working' as Column, created: true };
+		const how = await startTicket(userId, row!.id);
+		return {
+			id: row!.id,
+			column: 'working' as Column,
+			created: true,
+			started: true,
+			queued: how === 'queued'
+		};
 	}
-	return { id: row!.id, column: input.column, created: true };
+	return { id: row!.id, column: input.column, created: true, started: false };
 }
 
 /** Live search of the user's Linear workspace, for picking a ticket to make a card from. */
@@ -1525,10 +1601,6 @@ export async function searchLinear(userId: string, term: string) {
 	return searchLinearIssues(await accessToken(c), term);
 }
 
-/**
- * Takes Done cards off the board. They stay in the database, so the same ticket or review isn't
- * seeded back into the Inbox; only cards the board shows as Done are accepted.
- */
 /**
  * Tickets for the dashboard and standup: planned and in-flight ones, plus those done since
  * `doneSince`. Inbox cards (every synced issue) aren't plans yet, so they're left out.
@@ -1572,6 +1644,10 @@ export async function ticketTasks(userId: string, doneSince: Date): Promise<Work
 	});
 }
 
+/**
+ * Takes Done cards off the board. They stay in the database, so the same ticket or review isn't
+ * seeded back into the Inbox; only cards the board shows as Done are accepted.
+ */
 export async function clearDone(userId: string, cardIds: string[]) {
 	if (!cardIds.length) return 0;
 	await ownCards(userId, cardIds);

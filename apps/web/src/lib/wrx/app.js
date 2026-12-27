@@ -4255,7 +4255,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 					const repoPaths = repos.length > 1 ? form.getAll('repoPaths') : [repos[0].path];
 					if (!repoPaths.length) throw new Error('Choose at least one repository');
 					const start = form.has('start');
-					await conductorApi({
+					const { made } = await conductorApi({
 						action: 'create',
 						title: body.title,
 						body: body.body,
@@ -4264,7 +4264,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 						source: picked,
 						start
 					});
-					toast(start ? 'Agents started' : 'Task added');
+					toast(
+						made?.queued
+							? 'Queued: it starts when a ticket slot frees up'
+							: made?.started
+								? 'Agents started'
+								: made && !made.created
+									? 'A task with this title is already on the board'
+									: 'Task added'
+					);
 					render();
 				}
 			);

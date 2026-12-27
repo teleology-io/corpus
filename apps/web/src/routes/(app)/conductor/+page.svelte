@@ -156,7 +156,8 @@
 			repoPath,
 			readyWhen,
 			preReview,
-			maxRunning,
+			// An emptied field binds to null; send nothing so the saved limit stays.
+			maxRunning: maxRunning || undefined,
 			repoNotes: notes
 		});
 		// New folders list new repositories: keep the panel open so they can be described.

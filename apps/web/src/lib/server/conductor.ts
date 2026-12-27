@@ -23,6 +23,7 @@ import { workbenchAllowed } from './wrx/access';
 import {
 	conductorAddRepo,
 	conductorChat,
+	conductorChecks,
 	conductorDiff,
 	conductorPush,
 	conductorRepos,
@@ -255,6 +256,8 @@ function background(cardId: string, work: () => Promise<void>) {
 }
 
 const MARKER = /^\s*CONDUCTOR:\s*(DONE|BLOCKED)\b[:\s-]*(.*)$/im;
+// `KNOWN FAILING: test, lint` in a DONE reply: checks the agent showed fail without its change too.
+const KNOWN_FAILING = /^\s*KNOWN FAILING:\s*(.+)$/gim;
 
 // A blocker the agent can fix (red CI, a failed push, a crashed turn, no closing line) goes back to it
 // this many times before Conductor stops and asks you.
@@ -671,12 +674,60 @@ function ticketAgent(
 			return out;
 		}
 		if (m?.[1]?.toUpperCase() === 'DONE') {
-			patch.summary = text.replace(MARKER, '').trim().slice(0, 4000) || null;
+			const summary = text.replace(MARKER, '').trim().slice(0, 4000) || null;
+			patch.summary = summary;
 			patch.blocked = null;
 			const ticket = { ...i, ref: meta.source?.ref || ref(provider, i) };
+			const known = [...text.matchAll(KNOWN_FAILING)].flatMap((k) =>
+				k[1]!.split(/[,\s]+/).filter(Boolean)
+			);
 			void patchMeta(c.id, patch);
-			background(c.id, () =>
-				openPr(userId, c.id, { ...meta, ...patch }, ticket, readyWhen).catch((e) => {
+			background(c.id, async () => {
+				// Conductor's own run of the project's checks, so "done" isn't only the agent's word.
+				const results = [];
+				for (const r of reposOf(meta))
+					for (const x of await conductorChecks(userId, r.workspaceId, known).catch(() => []))
+						results.push({ ...x, repo: r.name });
+				const failed = results.filter((x) => !x.ok);
+				if (failed.length) {
+					await log(
+						userId,
+						c.id,
+						'checks_failed',
+						`Checks failed: ${failed.map((x) => `${x.repo} ${x.name}`).join(', ')}`
+					);
+					blocker(userId, c, i.title, fixes, {
+						reason: `Checks failed: ${failed.map((x) => `${x.repo} ${x.name}`).join(', ')}`,
+						fix: [
+							'You said this ticket is done, but Conductor ran the project checks in your worktree(s) and these failed:',
+							...failed.map(
+								(x) => `\n### ${x.repo}: \`${x.command}\`\n\`\`\`\n${x.output}\n\`\`\``
+							),
+							'\nFix them and run them again yourself. If a check also fails on the base branch without your change, show that (for example `git stash`, run it, `git stash pop`) and add a line `KNOWN FAILING: <check name>` above your closing line; Conductor then skips it and says so in the PR.'
+						]
+							.join('\n')
+							.slice(0, 20_000),
+						key: `checks:${at}`
+					});
+					return;
+				}
+				const checked = [
+					...results.map(
+						(x) => `- ${x.repo}: \`${x.command}\` passed (${Math.round(x.ms / 1000)}s)`
+					),
+					...known.map((k) => `- \`${k}\` skipped: it fails without this change too`)
+				];
+				const withChecks = checked.length
+					? `${summary ?? ''}\n\nChecked by Conductor:\n${checked.join('\n')}`.trim()
+					: summary;
+				if (checked.length) await patchMeta(c.id, { summary: withChecks });
+				await openPr(
+					userId,
+					c.id,
+					{ ...meta, ...patch, summary: withChecks },
+					ticket,
+					readyWhen
+				).catch((e) => {
 					const message = e instanceof Error ? e.message : String(e);
 					blocker(userId, c, i.title, fixes, {
 						reason: `Couldn't open the PR: ${message}`,
@@ -685,8 +736,8 @@ function ticketAgent(
 							: `Conductor couldn't push your work or open the PR: ${message}\n\nFix the cause in your worktree(s), for example a failing commit hook, a conflict with the base branch or no changes at all. Don't push or open PRs yourself: Conductor does that when you finish.`,
 						key: `pr:${at}`
 					});
-				})
-			);
+				});
+			});
 			Object.assign(out, { blocked: null, summary: patch.summary ?? out.summary });
 			return out;
 		}
@@ -1058,7 +1109,8 @@ export async function startTicket(
 		'',
 		'Then implement it. Inspect the code first and keep the change focused.',
 		'You have full shell access: run the tests, type checks and builds that cover your change, and fix',
-		'what fails before you finish. Commit if you like, but stay on your branch and do not push, open',
+		'what fails before you finish. When you finish, Conductor runs the project type check, lint and',
+		'tests itself and sends failures back to you. Commit if you like, but stay on your branch and do not push, open',
 		`PRs or touch other branches: Conductor pushes and opens the PR (${readyWhen === 'draft_pr' ? 'as a draft' : 'ready for review'}) once you finish.`,
 		...(previous.length
 			? [

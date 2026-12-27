@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { parseAcpAgents } from './acp.js';
 import { AGENTS, agentModels, agentStatus, testAgent } from './agent-setup.js';
@@ -28,6 +29,7 @@ import { db, optionalEnv, schema } from '@corpus/db';
 import { searchRank } from '../search-matching.js';
 import { Terminals } from './terminal.js';
 import { hasState } from './state-db.js';
+import { discoverCommands } from './discover.js';
 import {
 	ACTIONS,
 	CONDITIONS,
@@ -1378,6 +1380,63 @@ export function conductorChat(userId, chatId) {
 			? Date.now() - (engine.outputAt.get(chatId) ?? Date.now())
 			: 0
 	};
+}
+
+// The project checks Conductor runs itself before pushing an agent's work, in this order: the first
+// root-level task whose name matches each. Watch modes never match.
+const CHECKS = [/^(typecheck|type-check|types|tsc|check)$/, /^lint$/, /^tests?$/];
+const CHECK_TIMEOUT_MS = 15 * 60_000;
+
+/**
+ * Runs a worktree's own type check, lint and tests, as the Run tab finds them, so an agent's "done"
+ * is checked by something other than the agent. Checks named in `skip` (failing before the change,
+ * as the agent showed) are left out.
+ * @param {string} userId
+ * @param {string} workspaceId
+ * @param {string[]} skip
+ * @returns {Promise<{ name: string, command: string, ok: boolean, ms: number, output: string }[]>}
+ */
+export async function conductorChecks(userId, workspaceId, skip = []) {
+	const w = host(userId).store.get('workspaces', workspaceId);
+	const found = discoverCommands(w.path).filter((t) => !t.cwd);
+	const picked = [];
+	for (const pattern of CHECKS) {
+		const t = found.find((x) => pattern.test(x.name) && !picked.includes(x));
+		if (t && !skip.includes(t.name)) picked.push(t);
+	}
+	const results = [];
+	for (const t of picked) {
+		const started = Date.now();
+		const line = [t.command, ...t.args].join(' ');
+		const output = await new Promise((resolve) =>
+			execFile(
+				t.command,
+				t.args,
+				{
+					cwd: w.path,
+					timeout: CHECK_TIMEOUT_MS,
+					maxBuffer: 16 * 1024 * 1024,
+					env: { ...agentEnv(), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
+				},
+				(error, stdout, stderr) =>
+					resolve({
+						ok: !error,
+						text: error?.killed
+							? `Timed out after ${CHECK_TIMEOUT_MS / 60_000} minutes`
+							: `${stdout}\n${stderr}`.trim() || error?.message || ''
+					})
+			)
+		);
+		results.push({
+			name: t.name,
+			command: line,
+			ok: output.ok,
+			ms: Date.now() - started,
+			// The end of the output is where test runners and compilers put what failed.
+			output: output.ok ? '' : output.text.slice(-6000)
+		});
+	}
+	return results;
 }
 
 /** Stops a thread's running turn (a stuck one) and returns the thread as it is afterwards. */

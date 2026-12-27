@@ -2421,7 +2421,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			: c.agentRunning
 				? '<small class="task-state">Agents working</small>'
 				: c.opening
-					? '<small class="task-state">Opening the PR…</small>'
+					? '<small class="task-state">Running checks, then opening the PR…</small>'
 					: c.column === 'working' && c.prs.length
 						? '<small class="task-state">Waiting for CI</small>'
 						: '';

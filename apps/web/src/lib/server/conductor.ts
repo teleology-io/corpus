@@ -1,7 +1,8 @@
 // Conductor: the board that runs the user's day. Cards are seeded from integration items (tickets
 // assigned to you, PRs asking for your review); columns are stored, and reviews advance on their own.
 import { error } from '@sveltejs/kit';
-import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from 'drizzle-orm';
+import type { WorkbenchTaskDTO } from '#lib/types.js';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { db, optionalEnv, schema } from '@corpus/db';
 import { accessToken } from '@corpus/db/connections';
 import { notify } from '@corpus/db/notify';
@@ -1528,6 +1529,49 @@ export async function searchLinear(userId: string, term: string) {
  * Takes Done cards off the board. They stay in the database, so the same ticket or review isn't
  * seeded back into the Inbox; only cards the board shows as Done are accepted.
  */
+/**
+ * Tickets for the dashboard and standup: planned and in-flight ones, plus those done since
+ * `doneSince`. Inbox cards (every synced issue) aren't plans yet, so they're left out.
+ */
+export async function ticketTasks(userId: string, doneSince: Date): Promise<WorkbenchTaskDTO[]> {
+	const rows = await db
+		.select({ card, title: cardTitle })
+		.from(card)
+		.leftJoin(item, eq(card.itemId, item.id))
+		.where(
+			and(
+				eq(card.userId, userId),
+				eq(card.kind, 'ticket'),
+				or(
+					inArray(card.column, ['today', 'working', 'ready']),
+					and(eq(card.column, 'done'), gte(card.updatedAt, doneSince))
+				)
+			)
+		);
+	return rows.map(({ card: c, title }) => {
+		const meta = c.meta as TicketMeta;
+		const repos = reposOf(meta);
+		const done = c.column === 'done';
+		return {
+			id: c.id,
+			title,
+			status: done ? 'done' : c.column === 'today' ? 'todo' : 'doing',
+			createdAt: c.createdAt.toISOString(),
+			completedAt: done ? c.updatedAt.toISOString() : null,
+			workspaceId: meta.workspaceId ?? null,
+			workspace: null,
+			project:
+				(repos.length
+					? repos.map((r) => r.name)
+					: (meta.repoPaths ?? []).map((p) => p.split('/').pop())
+				).join(', ') || null,
+			url: meta.workspaceId
+				? `/workbench?${new URLSearchParams({ workspace: meta.workspaceId, tab: 'agents', ...(c.chatId ? { chat: c.chatId } : {}) })}`
+				: '/conductor'
+		};
+	});
+}
+
 export async function clearDone(userId: string, cardIds: string[]) {
 	if (!cardIds.length) return 0;
 	await ownCards(userId, cardIds);

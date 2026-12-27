@@ -42,9 +42,7 @@ export interface Statement {
  * work" flow can act on them without parsing Markdown.
  */
 export type StandupAction =
-	| { type: 'open'; href: string }
-	| { type: 'start_thread'; workspaceId: string; prompt: string }
-	| { type: 'start_review'; itemId: string };
+	{ type: 'open'; href: string } | { type: 'start_review'; itemId: string };
 
 export interface StandupItem {
 	id: string;

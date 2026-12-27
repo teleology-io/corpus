@@ -504,11 +504,7 @@ describe('evidence selection', () => {
 			})
 		);
 		expect(verbs(items)).toEqual(['past:completed_task', 'today:task_todo']);
-		expect(items[1]!.actions).toContainEqual({
-			type: 'start_thread',
-			workspaceId: 'w1',
-			prompt: 'Write tests'
-		});
+		expect(items[1]!.url).toBe('/conductor');
 	});
 
 	it('reports items beyond the snapshot limit instead of dropping them silently', () => {

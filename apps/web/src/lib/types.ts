@@ -93,16 +93,20 @@ export interface SearchResponse {
 	failedSources: string[];
 }
 
-/** A task from the Workbench (ported WRX) board, shown on the dashboard. */
+/** A Conductor ticket, shown on the dashboard and in the standup: Today is todo, in flight is doing. */
 export interface WorkbenchTaskDTO {
 	id: string;
 	title: string;
 	status: 'todo' | 'doing' | 'done';
 	createdAt: string;
 	completedAt: string | null;
-	workspaceId: string;
+	/** The ticket's first worktree, once agents started. */
+	workspaceId: string | null;
 	workspace: string | null;
+	/** Its repositories. */
 	project: string | null;
+	/** Its agent thread in Workbench, or the Conductor board before it started. */
+	url?: string;
 }
 
 export interface TaskDTO {

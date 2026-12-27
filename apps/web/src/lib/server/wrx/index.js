@@ -132,47 +132,20 @@ export async function workbenchRepos(userId) {
 	return found;
 }
 
-/**
- * Every workbench task for a user, labelled with its project and workspace, for the Corpus
- * dashboard. Users who never opened the workbench get [] without creating any state.
- * @returns {import('#lib/types.js').WorkbenchTaskDTO[]}
- */
-export function workbenchTasks(userId) {
-	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return [];
-	const { projects, workspaces, tasks } = host(userId).store.state;
-	return tasks.map((t) => {
-		const w = workspaces.find((x) => x.id === t.workspaceId);
-		return {
-			id: t.id,
-			title: t.title,
-			status: t.status,
-			createdAt: t.createdAt,
-			completedAt: t.completedAt ?? null,
-			workspaceId: t.workspaceId,
-			workspace: w?.name ?? null,
-			project: projects.find((p) => p.id === w?.projectId)?.name ?? null
-		};
-	});
-}
-
-// The steps of a Workbench task from before tasks became Conductor tickets, set by hand from the dashboard.
-export const TASK_STEPS = ['todo', 'plan', 'build', 'review', 'pr', 'done'];
-export const taskStatus = (step) => (step === 'todo' ? 'todo' : step === 'done' ? 'done' : 'doing');
-
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g;
 const githubRepo = (remoteUrl) =>
 	/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(remoteUrl.trim())?.[1] ?? null;
 
 /**
  * Read-only Workbench activity in [from, to) for the standup: agent threads with turns in the
- * window (and exact GitHub PR URLs they mention), the user's own commits per repository, and
- * tasks. Never starts agents or changes state. Users who never opened the workbench get nothing.
+ * window (and exact GitHub PR URLs they mention) and the user's own commits per repository.
+ * Never starts agents or changes state. Users who never opened the workbench get nothing.
  * @param {string} userId
  * @param {Date} from
  * @param {Date} to
  */
 export async function workbenchActivity(userId, from, to) {
-	const empty = { threads: [], commits: [], tasks: [] };
+	const empty = { threads: [], commits: [] };
 	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return empty;
 	const { projects, workspaces, chats } = host(userId).store.state;
 	const inWindow = (at) => !!at && at >= from.toISOString() && at < to.toISOString();
@@ -255,11 +228,11 @@ export async function workbenchActivity(userId, from, to) {
 			// Not a repository any more, git missing, or a timeout: no commits from this workspace.
 		}
 	}
-	return { threads, commits, tasks: workbenchTasks(userId) };
+	return { threads, commits };
 }
 
 /**
- * WRX's global search (projects, workspaces, conversations, messages, tasks, environments), moved
+ * WRX's global search (projects, workspaces, conversations, messages, environments), moved
  * server-side so the Corpus-wide palette can include it. Results deep-link into /workbench.
  * @returns {import('#lib/types.js').SearchResult[]}
  */
@@ -309,13 +282,6 @@ export function workbenchSearch(userId, query) {
 					m.text
 				);
 	}
-	for (const t of state.tasks)
-		add(
-			'Workbench task',
-			t.title,
-			`${context(t.workspaceId)} · ${t.status}`,
-			link({ workspace: t.workspaceId, tab: 'tasks' })
-		);
 	for (const e of state.environments) {
 		const w = state.workspaces.find((w) => w.environmentId === e.id);
 		add(
@@ -910,17 +876,6 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 					body.hash
 				);
 				break;
-			case 'task-status': {
-				// A move by hand, to any step; status is what the Corpus dashboard counts.
-				if (!TASK_STEPS.includes(body.step)) throw new Error('Invalid task step');
-				result = store.get('tasks', body.id);
-				result.step = body.step;
-				result.status = taskStatus(body.step);
-				// Lets the Corpus dashboard count workbench tasks in its completed-today stats.
-				result.completedAt = body.step === 'done' ? (result.completedAt ?? now()) : null;
-				engine.changed();
-				break;
-			}
 			default:
 				return json(404, { error: 'Route not found' });
 		}

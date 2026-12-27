@@ -6,7 +6,7 @@ import { openItems } from './integrations.js';
 import { listThreads } from './slack.js';
 import { completedBetween, doses, listCycles, listTasks, reminderOccurrences } from './planner.js';
 import { workbenchAllowed } from './wrx/access.js';
-import { workbenchTasks } from './wrx/index.js';
+import { ticketTasks } from './conductor.js';
 
 export function dayBounds(tz: string, now = new Date()) {
 	const today = localDate(now, tz);
@@ -72,10 +72,13 @@ export async function dashboard(ctx: Ctx) {
 	const eventsToday = events.filter((o) => overlaps(o, b.todayStart, b.tomorrowStart));
 	const eventsTomorrow = events.filter((o) => overlaps(o, b.tomorrowStart, b.dayAfterStart));
 
-	// Workbench boards have no due dates: everything open is on today's list, plus what got done today.
+	// Conductor tickets have no due dates: everything planned or in flight is on today's list, plus
+	// what got done today.
 	const doneIn = (at: string | null, from: Date, to: Date) =>
 		!!at && new Date(at) >= from && new Date(at) < to;
-	const allWorkbench = workbenchAllowed(ctx.user.email) ? workbenchTasks(ctx.userId) : [];
+	const allWorkbench = workbenchAllowed(ctx.user.email)
+		? await ticketTasks(ctx.userId, b.yesterdayStart)
+		: [];
 	const workbench = allWorkbench
 		.filter((t) => t.status !== 'done' || doneIn(t.completedAt, b.todayStart, b.tomorrowStart))
 		.sort(

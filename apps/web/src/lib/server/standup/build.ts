@@ -376,7 +376,7 @@ export function buildItems(raw: RawEvidence): { items: StandupItem[]; coverage: 
 	}
 	const workbenchToday: Draft[] = [];
 	for (const t of raw.workbench?.tasks ?? []) {
-		const url = `/workbench?${new URLSearchParams({ workspace: t.workspaceId, tab: 'tasks' })}`;
+		const url = t.url ?? '/conductor';
 		const project = [t.project, t.workspace].filter(Boolean).join(' / ') || null;
 		const statements: Statement[] = project ? [{ key: 'project', text: project }] : [];
 		if (t.status === 'done') {
@@ -409,8 +409,7 @@ export function buildItems(raw: RawEvidence): { items: StandupItem[]; coverage: 
 					project: t.project,
 					statements,
 					plan: t.status === 'doing' ? 'on' : 'off',
-					group: 'task',
-					actions: [{ type: 'start_thread', workspaceId: t.workspaceId, prompt: t.title }]
+					group: 'task'
 				}
 			)
 		);

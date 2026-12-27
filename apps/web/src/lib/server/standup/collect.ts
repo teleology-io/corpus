@@ -8,6 +8,7 @@ import { listOccurrences } from '../calendar.js';
 import { listTasks } from '../planner.js';
 import { workbenchAllowed } from '../wrx/access.js';
 import { workbenchActivity } from '../wrx/index.js';
+import { ticketTasks } from '../conductor.js';
 import { buildItems, type IntegrationRow, type RawEvidence, type ReviewRow } from './build.js';
 import { SNAPSHOT_TTL_MS } from './sign.js';
 import { standupWindow } from './window.js';
@@ -78,7 +79,12 @@ export async function collectStandup(ctx: Ctx, now = new Date()): Promise<Standu
 			.innerJoin(conn, eq(item.connectionId, conn.id))
 			.where(and(eq(prReview.userId, ctx.userId), gte(prReview.updatedAt, w.from)))
 			.limit(200),
-		hasWorkbench ? workbenchActivity(ctx.userId, w.from, w.to) : Promise.resolve(null)
+		hasWorkbench
+			? Promise.all([
+					workbenchActivity(ctx.userId, w.from, w.to),
+					ticketTasks(ctx.userId, w.from)
+				]).then(([activity, tasks]) => ({ ...activity, tasks }))
+			: Promise.resolve(null)
 	]);
 
 	const coverage: Coverage[] = [

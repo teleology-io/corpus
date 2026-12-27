@@ -3282,13 +3282,6 @@ html.dark .wrx .terminal-slot {
 .wrx .project-label .row-delete {
 	margin-left: auto;
 }
-.wrx .project-label .row-reload + .row-delete {
-	margin-left: 0;
-}
-.wrx .row-reload:hover {
-	background: var(--bg-hover);
-	color: var(--foreground);
-}
 .wrx .project-label:hover .row-delete,
 .wrx .conversation-row:hover .row-delete,
 .wrx .row-delete:focus-visible {

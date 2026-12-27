@@ -1294,7 +1294,8 @@ async function conductorWorkspace(engine, store, repoPath, { branch, title }) {
 		projectId: project.id,
 		name: title.slice(0, 60),
 		branch,
-		base: base && start === 'HEAD' ? base : start
+		base: base && start === 'HEAD' ? base : start,
+		prepare: true
 	});
 	return {
 		workspace: w,

@@ -650,6 +650,25 @@ function ticketAgent(
 		out.blocked = null;
 		return out;
 	}
+	if (!snap.lastAgentAt) {
+		// The first turn was still queued (behind worktree setup or a lock) when Workbench restarted,
+		// and queued turns don't survive a restart: nothing would ever start it. Once per server run.
+		if (handling.get(c.id) !== 'unstarted') {
+			handling.set(c.id, 'unstarted');
+			conductorSend(
+				userId,
+				c.chatId!,
+				'Workbench restarted before your first turn. Work the ticket as described in the first message of this thread.'
+			);
+			void log(
+				userId,
+				c.id,
+				'auto_fix',
+				'Restarted the agent: Workbench restarted before its first turn'
+			);
+		}
+		return out;
+	}
 	if (snap.lastAgentAt && snap.lastAgentAt !== meta.handledAt) {
 		// Another sync is already acting on this reply; its writes haven't landed yet.
 		if (handling.get(c.id) === snap.lastAgentAt) return out;
@@ -1122,7 +1141,9 @@ export async function startTicket(
 		'call), stop there and end with `CONDUCTOR: BLOCKED` followed by all your questions at once. A',
 		'reasonable assumption is not a question: note it in the spec and carry on without waiting.',
 		'',
-		'Then implement it. Inspect the code first and keep the change focused.',
+		'Then implement it. Inspect the code first and keep the change focused. Before your first turn,',
+		'Conductor copied the main checkout’s gitignored .env files into your worktree(s) and ran the',
+		'dependency install their lockfiles imply; if something is still missing, set it up yourself.',
 		'You have full shell access: run the tests, type checks and builds that cover your change, and fix',
 		'what fails before you finish. When you finish, Conductor runs the project type check, lint and',
 		'tests itself and sends failures back to you. Commit if you like, but stay on your branch and do not push, open',

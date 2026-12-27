@@ -14,6 +14,7 @@ import {
 	assertEnvFileIgnored,
 	baseDatabase,
 	configCommands,
+	parseConfig,
 	readRepoConfig,
 	renderEnv,
 	runShell,
@@ -141,6 +142,18 @@ export function agentSearchPath(env = process.env, home = os.homedir()) {
 // A .env can name these for its own reasons; removing them would break any process that runs.
 const HOST_ENV = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'LANG', 'TMPDIR']);
 // The server's env minus what Corpus's own .env added, for processes working on other repositories.
+// Lockfile at a worktree's root → the install it implies, grouped by ecosystem.
+const INSTALLS = [
+	['pnpm-lock.yaml', 'pnpm install --frozen-lockfile', 'js'],
+	['bun.lock', 'bun install --frozen-lockfile', 'js'],
+	['bun.lockb', 'bun install --frozen-lockfile', 'js'],
+	['yarn.lock', 'yarn install --frozen-lockfile', 'js'],
+	['package-lock.json', 'npm ci', 'js'],
+	['uv.lock', 'uv sync --frozen', 'py'],
+	['poetry.lock', 'poetry install --no-interaction', 'py'],
+	['Gemfile.lock', 'bundle install', 'rb'],
+	['composer.lock', 'composer install --no-interaction', 'php']
+];
 export function hostEnv(env = process.env) {
 	const clean = { ...env };
 	for (const key of loadedEnvKeys()) if (!HOST_ENV.has(key)) delete clean[key];
@@ -992,7 +1005,37 @@ export class Engine {
 			environmentId: null,
 			createdAt: now()
 		};
-		if (repoConfig)
+		// Unattended work (Conductor) with no .workbench.json gets the basics an agent would otherwise
+		// burn a turn on: the primary checkout's gitignored env files and the lockfile's install.
+		let config = repoConfig?.config ?? null;
+		if (!config && input.prepare) {
+			// --directory lists an ignored folder (node_modules) as one entry instead of walking it.
+			const ignored = await command(
+				'git',
+				[
+					'-C',
+					project.path,
+					'ls-files',
+					'--others',
+					'--ignored',
+					'--exclude-standard',
+					'--directory'
+				],
+				{ timeout: 15000, env: agentEnv() }
+			).catch(() => '');
+			const copy = ignored
+				.split('\n')
+				.filter(
+					(f) => /(^|\/)\.env(\.[\w.-]+)?$/.test(f) && !/\.(example|sample|template)$/.test(f)
+				);
+			const install = INSTALLS.filter(([lock]) => fs.existsSync(path.join(directory, lock)))
+				// One install per ecosystem: the first lockfile listed for it wins.
+				.filter(([, , kind], i, all) => all.findIndex((x) => x[2] === kind) === i)
+				.map(([, cmd]) => cmd);
+			if (copy.length || install.length)
+				config = parseConfig(JSON.stringify({ copy, scripts: { setup: install.join(' && ') } }));
+		}
+		if (config)
 			// The approved config is kept: an agent editing its checkout's copy can't change what a later
 			// Retry or teardown runs on the host.
 			workspace.provision = {
@@ -1000,8 +1043,8 @@ export class Engine {
 				step: 'Starting',
 				log: '',
 				error: null,
-				config: repoConfig.config,
-				seed: input.seed || repoConfig.config.database?.seed || null,
+				config,
+				seed: input.seed || config.database?.seed || null,
 				slot: null,
 				ports: {},
 				env: {}

@@ -110,4 +110,10 @@ export const init: ServerInit = async () => {
 		console.warn('[corpus] could not start Workbench automations:', error);
 	}
 	await import('#lib/server/update-watch.js');
+	// Tickets agents were working before the restart keep moving without anyone opening the board.
+	try {
+		await (await import('#lib/server/conductor.js')).resumeConductor();
+	} catch (error) {
+		console.warn('[corpus] could not resume Conductor:', error);
+	}
 };

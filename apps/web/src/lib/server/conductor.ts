@@ -28,6 +28,7 @@ import {
 	conductorRepos,
 	conductorSend,
 	conductorStart,
+	conductorStop,
 	workbenchRepos
 } from './wrx/index.js';
 
@@ -110,6 +111,8 @@ interface TicketMeta {
 	feedbackAt?: string;
 	/** Blockers sent back to the agent automatically since you last stepped in. */
 	autoFixes?: number;
+	/** A fresh agent already took over after the auto-fixes ran out; the next blocker is yours. */
+	escalated?: boolean;
 	/** Where a card made in Corpus came from, when not a synced integration item (a Linear search
 	 * pick today; other trackers later). Any provider: only the ref and link are used. */
 	source?: TicketSource | null;
@@ -256,6 +259,8 @@ const MARKER = /^\s*CONDUCTOR:\s*(DONE|BLOCKED)\b[:\s-]*(.*)$/im;
 // A blocker the agent can fix (red CI, a failed push, a crashed turn, no closing line) goes back to it
 // this many times before Conductor stops and asks you.
 const MAX_AUTO_FIXES = 2;
+// A running turn with no output at all for this long is stuck: Conductor stops it and sends it back.
+const STALL_MS = 20 * 60_000;
 
 type Blocker = {
 	reason: string;
@@ -269,7 +274,8 @@ type Blocker = {
 
 /**
  * Something stopped a working ticket. Sends a fixable blocker back to the agent (up to
- * MAX_AUTO_FIXES times until you step in); otherwise flags the card and notifies you. Returns what
+ * MAX_AUTO_FIXES times until you step in), then once hands the ticket to a fresh agent in the same
+ * worktrees; otherwise flags the card and notifies you. Returns what
  * the card should show, or null when the agent is fixing it. Decides synchronously; writes in the
  * background.
  */
@@ -297,26 +303,48 @@ function blocker(
 		})().catch((e) => console.error('conductor: auto fix', c.id, e));
 		return null;
 	}
-	const blocked =
-		b.fix && autoFixes >= MAX_AUTO_FIXES
-			? `${b.reason} (still blocked after ${MAX_AUTO_FIXES} automatic fixes)`
-			: b.reason;
-	void (async () => {
-		await patchMeta(c.id, { blocked });
-		await log(userId, c.id, 'blocked', `Needs you: ${blocked}`);
-		if (b.alert !== false)
-			await notify({
-				userId,
-				type: 'conductor_blocked',
-				title: `Conductor needs you: ${title}`.slice(0, 200),
-				body: blocked.slice(0, 500),
-				href: '/conductor',
-				sourceType: 'conductor_card',
-				sourceId: c.id,
-				dedupeKey: `conductor_blocked:${c.id}:${b.key}`
-			});
-	})().catch((e) => console.error('conductor: blocked', c.id, e));
-	return blocked;
+	if (b.fix && autoFixes >= MAX_AUTO_FIXES) {
+		const blocked = `${b.reason} (still blocked after ${MAX_AUTO_FIXES} automatic fixes)`;
+		// Next rung: a fresh agent in the same worktrees, once; after that it's yours.
+		void (async () => {
+			const [row] = await db.select({ meta: card.meta }).from(card).where(eq(card.id, c.id));
+			if (!(row?.meta as TicketMeta | undefined)?.escalated) {
+				await patchMeta(c.id, { escalated: true, blocked: null });
+				await log(userId, c.id, 'escalated', `Handed to a fresh agent: ${b.reason}`);
+				await startTicket(userId, c.id, [], '', b.reason);
+				return;
+			}
+			await needsYou(userId, c.id, title, blocked, b);
+		})().catch((e) => console.error('conductor: escalate', c.id, e));
+		return `${b.reason} (handing it to a fresh agent)`;
+	}
+	void needsYou(userId, c.id, title, b.reason, b).catch((e) =>
+		console.error('conductor: blocked', c.id, e)
+	);
+	return b.reason;
+}
+
+/** Flags the card and, unless you caused it, notifies you. */
+async function needsYou(
+	userId: string,
+	cardId: string,
+	title: string,
+	blocked: string,
+	b: Blocker
+) {
+	await patchMeta(cardId, { blocked });
+	await log(userId, cardId, 'blocked', `Needs you: ${blocked}`);
+	if (b.alert !== false)
+		await notify({
+			userId,
+			type: 'conductor_blocked',
+			title: `Conductor needs you: ${title}`.slice(0, 200),
+			body: blocked.slice(0, 500),
+			href: '/conductor',
+			sourceType: 'conductor_card',
+			sourceId: cardId,
+			dedupeKey: `conductor_blocked:${cardId}:${b.key}`
+		});
 }
 
 // Errors from opening the PR that the agent can't fix from its worktree.
@@ -353,6 +381,24 @@ function watch(userId: string) {
 	}, WATCH_MS);
 	t.unref?.();
 	watchers.set(userId, t);
+}
+
+/**
+ * After a restart: watches again for every user with tickets in flight, so they keep moving
+ * without anyone opening the board.
+ */
+export async function resumeConductor() {
+	const rows = await db
+		.selectDistinct({ userId: card.userId })
+		.from(card)
+		.where(
+			and(
+				eq(card.kind, 'ticket'),
+				inArray(card.column, ['working', 'ready']),
+				isNotNull(card.chatId)
+			)
+		);
+	for (const r of rows) watch(r.userId);
 }
 
 /** Runs the agent step for every working or ready ticket. Returns how many there are. */
@@ -579,6 +625,21 @@ function ticketAgent(
 				key: `gone:${c.chatId}`
 			});
 		}
+		return out;
+	}
+	if (snap.running && snap.quietMs > STALL_MS) {
+		const after = conductorStop(userId, c.chatId!);
+		// The stopped turn is handled here, so the next sync doesn't read it as you stopping the agent.
+		if (after?.lastAgentAt) {
+			handling.set(c.id, after.lastAgentAt);
+			void patchMeta(c.id, { handledAt: after.lastAgentAt });
+		}
+		out.running = false;
+		out.blocked = blocker(userId, c, i.title, fixes, {
+			reason: `The agent showed no output for ${STALL_MS / 60_000} minutes and was stopped`,
+			fix: `Your last turn showed no output for ${STALL_MS / 60_000} minutes, so Conductor stopped it. If a command hung (a dev server or watcher in the foreground, a prompt waiting for input), don't run it that way again: use non-interactive flags and timeouts, and run servers in the background. Then carry on with the ticket.`,
+			key: `stall:${after?.lastAgentAt ?? Date.now()}`
+		});
 		return out;
 	}
 	if (snap.running) {
@@ -902,7 +963,9 @@ export async function startTicket(
 	userId: string,
 	cardId: string,
 	repoPaths: string[] = [],
-	kickoff = ''
+	kickoff = '',
+	/** Set when Conductor hands a stuck ticket to a fresh agent: why the last one got stuck. */
+	stuck = ''
 ) {
 	const [row] = await db
 		.select({
@@ -918,8 +981,10 @@ export async function startTicket(
 		.limit(1);
 	if (!row) error(404, 'Card not found');
 	if (row.card.kind !== 'ticket') error(400, 'Only tickets start agents');
-	if (row.card.chatId && conductorChat(userId, row.card.chatId))
-		error(409, 'Agents are already on this ticket');
+	if (row.card.chatId && conductorChat(userId, row.card.chatId)) {
+		if (!stuck) error(409, 'Agents are already on this ticket');
+		conductorStop(userId, row.card.chatId);
+	}
 	const settings = await conductorSettings(userId);
 	const { readyWhen, preReview } = settings;
 	const available = await availableRepos(userId, settings);
@@ -998,8 +1063,13 @@ export async function startTicket(
 		...(previous.length
 			? [
 					'',
-					'A previous agent thread on this ticket was removed. Its changes may already be in these',
-					`worktrees${prs.length ? ` and in ${prs.join(', ')}` : ''}. Review what is already changed and continue from there.`
+					stuck
+						? `A previous agent on this ticket got stuck and was replaced by you: ${stuck}`
+						: 'A previous agent thread on this ticket was removed.',
+					`Its changes may already be in these worktrees${prs.length ? ` and in ${prs.join(', ')}` : ''}. Review what is already changed (git diff against the base branch) and continue from there.`,
+					...(stuck
+						? ['Take a fresh look rather than repeating what it tried: find the root cause first.']
+						: [])
 				]
 			: []),
 		...(preReview
@@ -1043,14 +1113,21 @@ export async function startTicket(
 			.update(card)
 			.set({ column: 'working', chatId: started.chatId })
 			.where(eq(card.id, cardId));
-		await patchMeta(cardId, { blocked: null, handledAt: null, autoFixes: 0 });
+		await patchMeta(cardId, {
+			blocked: null,
+			handledAt: null,
+			autoFixes: 0,
+			...(stuck ? {} : { escalated: false })
+		});
 		watch(userId);
 		await log(
 			userId,
 			cardId,
 			'started',
-			'Relaunched the conversation in the same worktrees',
-			'you'
+			stuck
+				? 'A fresh agent took over in the same worktrees'
+				: 'Relaunched the conversation in the same worktrees',
+			stuck ? 'conductor' : 'you'
 		);
 		return;
 	}
@@ -1150,7 +1227,7 @@ export async function sendBack(userId: string, cardId: string, note: string) {
 			`${note}\n\nWhen you're done, end with \`CONDUCTOR: DONE\` again (or \`CONDUCTOR: BLOCKED <question>\`).`
 		);
 	await db.update(card).set({ column: 'working', note }).where(eq(card.id, cardId));
-	await patchMeta(cardId, { blocked: null, autoFixes: 0 });
+	await patchMeta(cardId, { blocked: null, autoFixes: 0, escalated: false });
 	await log(userId, cardId, 'sent_back', `Sent back: ${note}`, 'you');
 }
 

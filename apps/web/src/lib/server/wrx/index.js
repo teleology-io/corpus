@@ -1372,8 +1372,18 @@ export function conductorChat(userId, chatId) {
 		lastAgentAt: last?.at ?? null,
 		lastAgentName: chat.members.find((m) => m.id === last?.memberId)?.name ?? null,
 		// A reviewer is at work: the thread is in its review step.
-		reviewing: chat.members.some((m) => m.mode === 'review' && m.status === 'running')
+		reviewing: chat.members.some((m) => m.mode === 'review' && m.status === 'running'),
+		/** Milliseconds since the running turn last showed any output; 0 while only queued. */
+		quietMs: engine.chatRunning(chatId)
+			? Date.now() - (engine.outputAt.get(chatId) ?? Date.now())
+			: 0
 	};
+}
+
+/** Stops a thread's running turn (a stuck one) and returns the thread as it is afterwards. */
+export function conductorStop(userId, chatId) {
+	host(userId).engine.cancel(chatId);
+	return conductorChat(userId, chatId);
 }
 
 /**

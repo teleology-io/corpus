@@ -847,6 +847,8 @@ export class Engine {
 		this.publish = publish;
 		this.spawn = spawnProcess;
 		this.running = new Map();
+		// When each thread's running turn last showed any output, so Conductor can tell a stuck turn.
+		this.outputAt = new Map();
 		// Live Claude processes by `${chatId}:${memberId}`. They outlive a turn so background tasks
 		// (Monitor, background Bash) keep running and can wake the agent between turns.
 		this.sessions = new Map();
@@ -2206,6 +2208,7 @@ export class Engine {
 	// Opens an agent message and marks the member running. Every turn — one the human or a teammate
 	// asked for, or one a background task woke — goes through here and ends in the turn's finish().
 	beginTurn(chat, member, job, w) {
+		this.outputAt.set(chat.id, Date.now());
 		const msg = {
 			id: id(),
 			role: 'agent',
@@ -2234,6 +2237,7 @@ export class Engine {
 		let resultError = false;
 		let finished = false;
 		const add = (block) => {
+			this.outputAt.set(chat.id, Date.now());
 			msg.blocks.push(block);
 			if (msg.blocks.length > 300) msg.blocks.splice(0, msg.blocks.length - 300);
 			return block;
@@ -2302,6 +2306,7 @@ export class Engine {
 			}
 		};
 		const handle = (data) => {
+			this.outputAt.set(chat.id, Date.now());
 			if (data.type === 'thread.started') member.sessionId = data.thread_id;
 			if (data.session_id) member.sessionId = data.session_id;
 			if (data.type === 'system' && data.subtype === 'init' && data.model)

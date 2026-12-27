@@ -40,8 +40,7 @@
 				},
 				onchoose: (id) => wrx?.chooseWorkspace(id),
 				onaction: (action) => wrx?.action(action),
-				ondelete: (id) => wrx?.deleteProject(id),
-				onreload: (id) => wrx?.reloadProject(id)
+				ondelete: (id) => wrx?.deleteProject(id)
 			}
 		});
 	}

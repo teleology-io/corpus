@@ -26,7 +26,6 @@
 		PanelRightOpen,
 		Settings,
 		Plus,
-		RefreshCw,
 		SquareTerminal,
 		Trash2
 	} from '@lucide/svelte';
@@ -37,14 +36,12 @@
 		data,
 		onchoose,
 		onaction,
-		ondelete,
-		onreload
+		ondelete
 	}: {
 		data: WbSidebarData;
 		onchoose: (workspaceId: string) => void;
 		onaction: (action: WbSidebarAction) => void;
 		ondelete: (projectId: string) => void;
-		onreload: (projectId: string) => void;
 	} = $props();
 
 	onMount(() => workbenchSidebar.init());
@@ -221,9 +218,6 @@
 											<span class="block px-2 py-1.5 text-xs text-muted">No workspaces yet.</span>
 										{/each}
 										<DropdownMenu.Separator class="my-1 h-px bg-line" />
-										<DropdownMenu.Item class="menu-item" onSelect={() => onreload(p.id)}>
-											<RefreshCw class="size-3.5 text-gray-400" /> Reload project
-										</DropdownMenu.Item>
 										<DropdownMenu.Item
 											class="menu-item text-red-600"
 											onSelect={() => ondelete(p.id)}
@@ -246,19 +240,10 @@
 							<span class="truncate">{p.name}</span>
 							<button
 								type="button"
-								onclick={() => onreload(p.id)}
-								title="Reload project: look again for Git"
-								aria-label="Reload project {p.name}"
-								class="ml-auto flex size-6 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition group-hover:opacity-100 hover:bg-canvas hover:text-ink focus-visible:opacity-100"
-							>
-								<RefreshCw class="size-3.5" />
-							</button>
-							<button
-								type="button"
 								onclick={() => ondelete(p.id)}
 								title="Remove project"
 								aria-label="Remove project {p.name}"
-								class="flex size-6 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition group-hover:opacity-100 hover:bg-red-500/10 hover:text-red-600 focus-visible:opacity-100"
+								class="ml-auto flex size-6 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition group-hover:opacity-100 hover:bg-red-500/10 hover:text-red-600 focus-visible:opacity-100"
 							>
 								<Trash2 class="size-3.5" />
 							</button>

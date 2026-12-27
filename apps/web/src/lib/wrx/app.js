@@ -314,6 +314,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		// A textarea's live value is managed separately; a data-keep element holds DOM built outside render().
 		if (el.nodeName !== 'TEXTAREA' && !el.hasAttribute('data-keep')) patchChildren(el, next);
 	}
+	let checkedWorkspace = null;
 	function render() {
 		if (destroyed) return;
 		if ($('#switcher').open) patch($('#switcher'), switcherHtml());
@@ -326,6 +327,15 @@ export function mountWrx(root, { onSidebar } = {}) {
 		const w = current(),
 			p = project();
 		const chats = state.chats.filter((c) => c.workspaceId === w?.id);
+		// Each time a workspace opens, check whether its project gained or lost Git since it was added.
+		if (w && w.id !== checkedWorkspace) {
+			checkedWorkspace = w.id;
+			api('project-check', { projectId: w.projectId }).then(
+				(r) =>
+					r.changed && toast(r.git ? 'Git repository found' : 'Git is gone: now a plain folder'),
+				() => {}
+			);
+		}
 		if (w && chatId && chats.some((c) => c.id === chatId)) rememberChat(w.id, chatId);
 		if (tab !== 'agents' || !chats.length) conversationFullscreen = false;
 		root.classList.toggle('conversation-fullscreen', conversationFullscreen);
@@ -5314,11 +5324,5 @@ export function mountWrx(root, { onSidebar } = {}) {
 	destroy.chooseWorkspace = chooseWorkspace;
 	destroy.action = (name) => actions[name]?.();
 	destroy.deleteProject = deleteProject;
-	// Looks again for Git after `git init` (or .git going away) in a project added as a plain folder.
-	destroy.reloadProject = (projectId) =>
-		api('project-reload', { projectId }).then(
-			({ git }) => toast(git ? 'Reloaded: Git repository found' : 'Reloaded: plain folder, no Git'),
-			(error) => toast(error.message, 'error')
-		);
 	return destroy;
 }

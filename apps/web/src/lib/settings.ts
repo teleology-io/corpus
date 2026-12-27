@@ -66,6 +66,16 @@ export const SETTINGS = {
 			'Add your Integrator and Breaker reviewers to each ticket thread; the Builder addresses their findings before the PR opens.',
 		default: true
 	},
+	'conductor.maxRunning': {
+		key: 'conductor.maxRunning',
+		type: 'number',
+		label: 'Tickets at once',
+		description:
+			'How many tickets can have agents working at the same time on this machine. More wait in Agents working and start as others finish.',
+		default: 3,
+		min: 1,
+		max: 10
+	},
 	'conductor.repoNotes': {
 		key: 'conductor.repoNotes',
 		type: 'string',

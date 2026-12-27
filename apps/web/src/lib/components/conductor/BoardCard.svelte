@@ -24,6 +24,7 @@
 		}
 		if (card.column === 'working') {
 			if (card.blocked) return { label: 'Needs you', tone: 'bad' };
+			if (card.queued) return { label: 'Queued', tone: 'idle' };
 			if (card.opening) return { label: 'Checking, then PR', tone: 'busy' };
 			if (card.prUrl && !card.agentRunning) return { label: 'Waiting on CI', tone: 'busy' };
 		}

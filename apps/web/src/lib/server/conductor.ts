@@ -121,6 +121,8 @@ interface TicketMeta {
 	repoPaths?: string[];
 	/** The human's own words for the agents, saved with the card and sent at Start. */
 	kickoff?: string;
+	/** Started while the machine was at its ticket limit: starts when a slot frees up. */
+	queuedAt?: string | null;
 }
 export type TicketSource = { provider: string; ref: string; url: string };
 
@@ -148,7 +150,8 @@ export async function conductorSettings(userId: string) {
 		'conductor.repoPath',
 		'conductor.readyWhen',
 		'conductor.preReview',
-		'conductor.repoNotes'
+		'conductor.repoNotes',
+		'conductor.maxRunning'
 	]);
 	const roots = s['conductor.repoPath']
 		.split('\n')
@@ -159,6 +162,7 @@ export async function conductorSettings(userId: string) {
 		roots: roots.length ? roots : [DEFAULT_REPO],
 		readyWhen: s['conductor.readyWhen'] as ReadyWhen,
 		preReview: s['conductor.preReview'],
+		maxRunning: s['conductor.maxRunning'],
 		repoNotes: parseNotes(s['conductor.repoNotes'])
 	};
 }
@@ -394,20 +398,14 @@ export async function resumeConductor() {
 	const rows = await db
 		.selectDistinct({ userId: card.userId })
 		.from(card)
-		.where(
-			and(
-				eq(card.kind, 'ticket'),
-				inArray(card.column, ['working', 'ready']),
-				isNotNull(card.chatId)
-			)
-		);
+		.where(and(eq(card.kind, 'ticket'), inArray(card.column, ['working', 'ready'])));
 	for (const r of rows) watch(r.userId);
 }
 
 /** Runs the agent step for every working or ready ticket. Returns how many there are. */
 async function syncWorking(userId: string) {
-	const { readyWhen } = await conductorSettings(userId);
-	const rows = await db
+	const { readyWhen, maxRunning } = await conductorSettings(userId);
+	const all = await db
 		.select({ card, title: cardTitle, url: cardUrl, provider: cardProvider })
 		.from(card)
 		.leftJoin(item, eq(card.itemId, item.id))
@@ -416,10 +414,35 @@ async function syncWorking(userId: string) {
 			and(
 				eq(card.userId, userId),
 				eq(card.kind, 'ticket'),
-				inArray(card.column, ['working', 'ready']),
-				isNotNull(card.chatId)
+				inArray(card.column, ['working', 'ready'])
 			)
 		);
+	const rows = all.filter((r) => r.card.chatId);
+	// Queued tickets start, oldest first, while fewer than maxRunning tickets have an agent at work.
+	const queued = all
+		.filter((r) => !r.card.chatId && (r.card.meta as TicketMeta).queuedAt)
+		.sort((a, b) =>
+			String((a.card.meta as TicketMeta).queuedAt).localeCompare(
+				String((b.card.meta as TicketMeta).queuedAt)
+			)
+		);
+	let free = maxRunning - runningTickets(userId, rows);
+	for (const q of queued) {
+		if (free-- <= 0) break;
+		const meta = q.card.meta as TicketMeta;
+		await startTicket(userId, q.card.id, meta.repoPaths ?? [], meta.kickoff ?? '', '', true).catch(
+			async (e) => {
+				await patchMeta(q.card.id, {
+					queuedAt: null,
+					// startTicket's refusals are SvelteKit HttpErrors, which carry the text in body.
+					blocked: `Couldn’t start: ${(e as { body?: { message?: string } }).body?.message ?? (e instanceof Error ? e.message : e)}`
+				});
+				// Back to Today, where Start is offered again.
+				await db.update(card).set({ column: 'today' }).where(eq(card.id, q.card.id));
+				await log(userId, q.card.id, 'blocked', 'Couldn’t start the queued ticket');
+			}
+		);
+	}
 	for (const r of rows)
 		ticketAgent(
 			userId,
@@ -430,8 +453,16 @@ async function syncWorking(userId: string) {
 			r.card.column as Column,
 			readyWhen
 		);
-	return rows.length;
+	return all.length;
 }
+
+/** Tickets whose agents are at work (running or waiting for a turn), toward the machine limit. */
+const runningTickets = (
+	userId: string,
+	rows: { card: { column: string; chatId: string | null } }[]
+) =>
+	rows.filter((r) => r.card.column === 'working' && conductorChat(userId, r.card.chatId!)?.running)
+		.length;
 
 /** Seeds cards for new work, moves reviews along, and returns the board with recent activity. */
 export async function board(userId: string) {
@@ -543,9 +574,12 @@ export async function board(userId: string) {
 				prs: reposOf(meta).flatMap((r) =>
 					r.pr?.url ? [{ repo: r.pr.repo, number: r.pr.number, url: r.pr.url }] : []
 				),
-				blocked: agent?.blocked ?? null,
+				// A queued ticket that couldn't start has no agent, only the reason in its meta.
+				blocked: agent ? agent.blocked : (meta.blocked ?? null),
 				summary: agent?.summary ?? meta.summary ?? null,
 				agentRunning: agent?.running ?? false,
+				/** Waiting for a free slot under the machine's ticket limit. */
+				queued: !c.chatId && !!meta.queuedAt,
 				/** Its agent thread was removed in Workbench; Start opens a new one. */
 				chatGone: !!agent?.gone,
 				agentName: agent?.name ?? null,
@@ -1050,7 +1084,9 @@ export async function startTicket(
 	repoPaths: string[] = [],
 	kickoff = '',
 	/** Set when Conductor hands a stuck ticket to a fresh agent: why the last one got stuck. */
-	stuck = ''
+	stuck = '',
+	/** Conductor is starting it from the queue: a slot is already free. */
+	fromQueue = false
 ) {
 	const [row] = await db
 		.select({
@@ -1093,6 +1129,50 @@ export async function startTicket(
 		const allowed = new Set(available.map((r) => r.path));
 		if (!chosen.length) error(400, 'Choose at least one repository');
 		if (chosen.some((p) => !allowed.has(p))) error(400, 'Unknown repository');
+	}
+	// At the machine's ticket limit a new ticket waits in Agents working and starts when one finishes.
+	// Relaunches and fresh agents reuse a ticket's slot, so they never queue.
+	if (!previous.length && !fromQueue) {
+		const working = await db
+			.select({ column: card.column, chatId: card.chatId })
+			.from(card)
+			.where(
+				and(
+					eq(card.userId, userId),
+					eq(card.kind, 'ticket'),
+					eq(card.column, 'working'),
+					isNotNull(card.chatId)
+				)
+			);
+		if (
+			runningTickets(
+				userId,
+				working.map((card) => ({ card }))
+			) >= settings.maxRunning
+		) {
+			await db
+				.update(card)
+				.set({
+					column: 'working',
+					meta: {
+						...startMeta,
+						repoPaths: chosen,
+						kickoff,
+						queuedAt: new Date().toISOString(),
+						blocked: null
+					} satisfies TicketMeta
+				})
+				.where(eq(card.id, cardId));
+			await log(
+				userId,
+				cardId,
+				'queued',
+				`Queued: ${settings.maxRunning} tickets already have agents working`,
+				'you'
+			);
+			watch(userId);
+			return;
+		}
 	}
 	const prs = previous.flatMap((r) => (r.pr ? [`${r.pr.repo}#${r.pr.number}`] : []));
 	const description = row.card.itemId
@@ -1144,6 +1224,9 @@ export async function startTicket(
 		'Then implement it. Inspect the code first and keep the change focused. Before your first turn,',
 		'Conductor copied the main checkout’s gitignored .env files into your worktree(s) and ran the',
 		'dependency install their lockfiles imply; if something is still missing, set it up yourself.',
+		'Other tickets run on this machine at the same time: start any dev server or preview on $PORT',
+		'(it and the 9 ports after it are yours; pass it as a flag, e.g. --port $PORT, to tools that',
+		'ignore the variable), run it in the background, and stop it when you are done.',
 		'You have full shell access: run the tests, type checks and builds that cover your change, and fix',
 		'what fails before you finish. When you finish, Conductor runs the project type check, lint and',
 		'tests itself and sends failures back to you. Commit if you like, but stay on your branch and do not push, open',

@@ -2418,14 +2418,16 @@ export function mountWrx(root, { onSidebar } = {}) {
 	function taskCard(c) {
 		const state = c.blocked
 			? `<small class="task-state blocked">${esc(c.blocked)}</small>`
-			: c.agentRunning
-				? '<small class="task-state">Agents working</small>'
-				: c.opening
-					? '<small class="task-state">Running checks, then opening the PR…</small>'
-					: c.column === 'working' && c.prs.length
-						? '<small class="task-state">Waiting for CI</small>'
-						: '';
-		const startable = !c.chatId || c.chatGone;
+			: c.queued
+				? '<small class="task-state">Queued: starts when another ticket finishes</small>'
+				: c.agentRunning
+					? '<small class="task-state">Agents working</small>'
+					: c.opening
+						? '<small class="task-state">Running checks, then opening the PR…</small>'
+						: c.column === 'working' && c.prs.length
+							? '<small class="task-state">Waiting for CI</small>'
+							: '';
+		const startable = (!c.chatId && !c.queued) || c.chatGone;
 		const actions = [
 			startable && c.column !== 'done'
 				? `<button class="text-button" data-task-start="${c.id}">${icon('arrow')}${c.chatGone ? 'Restart' : 'Start'}</button>`

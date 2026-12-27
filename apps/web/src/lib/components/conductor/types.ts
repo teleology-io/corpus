@@ -35,6 +35,8 @@ export interface ConductorCard {
 	/** The agent's closing summary. */
 	summary: string | null;
 	agentRunning: boolean;
+	/** Waiting for a free slot under the machine's ticket limit. */
+	queued: boolean;
 	/** Its agent thread was removed in Workbench; Start opens a new one. */
 	chatGone: boolean;
 	agentName: string | null;

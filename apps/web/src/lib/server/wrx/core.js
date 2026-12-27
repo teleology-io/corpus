@@ -1032,8 +1032,10 @@ export class Engine {
 				// One install per ecosystem: the first lockfile listed for it wins.
 				.filter(([, , kind], i, all) => all.findIndex((x) => x[2] === kind) === i)
 				.map(([, cmd]) => cmd);
-			if (copy.length || install.length)
-				config = parseConfig(JSON.stringify({ copy, scripts: { setup: install.join(' && ') } }));
+			// A port block of its own, so dev servers in parallel worktrees don't fight over 5173 and co.
+			config = parseConfig(
+				JSON.stringify({ copy, ports: { app: 'PORT' }, scripts: { setup: install.join(' && ') } })
+			);
 		}
 		if (config)
 			// The approved config is kept: an agent editing its checkout's copy can't change what a later

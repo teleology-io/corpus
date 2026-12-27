@@ -68,6 +68,7 @@ const input = z.discriminatedUnion('action', [
 		repoPath: z.string().trim().max(4000).optional(),
 		readyWhen: z.enum(['draft_pr', 'ci_green']).optional(),
 		preReview: z.boolean().optional(),
+		maxRunning: z.number().int().min(1).max(10).optional(),
 		repoNotes: z.record(z.string().max(4096), z.string().trim().max(500)).optional()
 	})
 ]);
@@ -107,6 +108,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			if (i.readyWhen) await setSetting(ctx.userId, 'conductor.readyWhen', i.readyWhen);
 			if (i.preReview !== undefined)
 				await setSetting(ctx.userId, 'conductor.preReview', i.preReview);
+			if (i.maxRunning !== undefined)
+				await setSetting(ctx.userId, 'conductor.maxRunning', i.maxRunning);
 			if (i.repoNotes)
 				await setSetting(
 					ctx.userId,

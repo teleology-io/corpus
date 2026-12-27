@@ -47,6 +47,7 @@
 	let repoPath = $state('');
 	let readyWhen = $state<'draft_pr' | 'ci_green'>('draft_pr');
 	let preReview = $state(true);
+	let maxRunning = $state(3);
 	let notes = $state<Record<string, string>>({});
 
 	// Agents and CI move cards on their own; keep the board current while it's open.
@@ -126,23 +127,38 @@
 				...(again ? {} : { repoPaths: chosenPaths })
 			})
 		)
-			toast(again ? 'Conversation relaunched' : 'Agents started', {
-				tone: 'success',
-				body: again ? 'Same worktrees and branches' : names.join(', ')
-			});
+			toast(
+				again
+					? 'Conversation relaunched'
+					: data.cards.find((c) => c.id === card.id)?.queued
+						? 'Queued'
+						: 'Agents started',
+				{
+					tone: 'success',
+					body: again ? 'Same worktrees and branches' : names.join(', ')
+				}
+			);
 	}
 
 	function openSettings() {
 		repoPath = data.settings.repoPath;
 		readyWhen = data.settings.readyWhen;
 		preReview = data.settings.preReview;
+		maxRunning = data.settings.maxRunning;
 		notes = Object.fromEntries(data.repos.map((r) => [r.path, r.note]));
 		settingsOpen = true;
 	}
 
 	async function saveSettings() {
 		const changedRoots = repoPath.trim() !== data.settings.repoPath.trim();
-		const ok = await post({ action: 'settings', repoPath, readyWhen, preReview, repoNotes: notes });
+		const ok = await post({
+			action: 'settings',
+			repoPath,
+			readyWhen,
+			preReview,
+			maxRunning,
+			repoNotes: notes
+		});
 		// New folders list new repositories: keep the panel open so they can be described.
 		if (ok && !changedRoots) settingsOpen = false;
 	}
@@ -479,9 +495,11 @@
 							<p class="mt-2 text-sm text-muted">
 								{selected.agentRunning
 									? `${selected.agentName ?? 'The agent'} is working…`
-									: selected.chatId
-										? 'No summary yet.'
-										: 'Agents haven’t started on this ticket.'}
+									: selected.queued
+										? 'Queued: agents start when another ticket finishes.'
+										: selected.chatId
+											? 'No summary yet.'
+											: 'Agents haven’t started on this ticket.'}
 							</p>
 						{/if}
 						{#if selected.opening}<p class="mt-2 text-xs text-primary-600">
@@ -718,6 +736,22 @@
 				<span class="block text-xs text-muted"
 					>Your Integrator and Breaker (from Integration Review settings) join each ticket thread.
 					The Builder addresses their findings before Conductor opens the PR.</span
+				>
+			</span>
+		</label>
+		<label class="flex items-start gap-2 text-sm">
+			<input
+				type="number"
+				min="1"
+				max="10"
+				bind:value={maxRunning}
+				class="w-16 rounded-lg border border-line bg-surface px-2 py-1 text-sm"
+			/>
+			<span>
+				<span class="font-semibold">Tickets at once</span>
+				<span class="block text-xs text-muted"
+					>How many tickets can have agents working at the same time on this machine. Others wait as
+					Queued and start as these finish.</span
 				>
 			</span>
 		</label>

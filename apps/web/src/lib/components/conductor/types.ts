@@ -26,6 +26,8 @@ export interface ConductorCard {
 	repos: string[];
 	/** Their main checkouts, matching the board's `repos` list. */
 	repoPaths: string[];
+	/** The human's words for the agents, saved when the card was made. */
+	kickoff?: string;
 	/** One PR per repository the agent changed. */
 	prs: { repo: string; number: number; url: string }[];
 	/** Why a working ticket needs you (agent asked, failed, CI red, PR couldn't open). */

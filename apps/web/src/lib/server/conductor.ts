@@ -1,6 +1,5 @@
 // Conductor: the board that runs the user's day. Cards are seeded from integration items (tickets
 // assigned to you, PRs asking for your review); columns are stored, and reviews advance on their own.
-import { dev } from '$app/env';
 import { error } from '@sveltejs/kit';
 import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from 'drizzle-orm';
 import { db, optionalEnv, schema } from '@corpus/db';
@@ -8,13 +7,19 @@ import { accessToken } from '@corpus/db/connections';
 import { notify } from '@corpus/db/notify';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
-import { createPull, pullDetails, updatePullBody } from '@corpus/core/integrations';
+import {
+	createPull,
+	pullDetails,
+	searchLinearIssues,
+	updatePullBody
+} from '@corpus/core/integrations';
 import { reviewEnv, runAgent, type Spawn } from './pr-review/runner';
 import { agentEnv } from './wrx/core.js';
 import { itemPreview } from './integrations';
 import { getReviewerSettings, listExternalReviews } from './pr-review/service';
 import { prFeedback } from './conductor-feedback';
 import { getSettings } from './settings';
+import { workbenchAllowed } from './wrx/access';
 import {
 	conductorAddRepo,
 	conductorChat,
@@ -22,7 +27,8 @@ import {
 	conductorPush,
 	conductorRepos,
 	conductorSend,
-	conductorStart
+	conductorStart,
+	workbenchRepos
 } from './wrx/index.js';
 
 const { conductorCard: card, conductorEvent: event, integrationItem: item } = schema;
@@ -37,13 +43,12 @@ export const COLUMNS = ['inbox', 'today', 'working', 'ready', 'done'] as const;
 export type Column = (typeof COLUMNS)[number];
 
 /**
- * Hidden feature. CONDUCTOR_ALLOWED_EMAILS (comma-separated) lists who sees it. Unset, it is off
- * unless the dev server was started with CONDUCTOR=1 (`make dev conductor`); never on in production
- * without the list.
+ * CONDUCTOR_ALLOWED_EMAILS (comma-separated) lists who sees Conductor. Unset, it follows Workbench
+ * access (everyone in dev, nobody in production), since Conductor is how Workbench works tickets.
  */
 export function conductorAllowed(email: string) {
 	const list = optionalEnv('CONDUCTOR_ALLOWED_EMAILS');
-	if (!list) return dev && optionalEnv('CONDUCTOR') === '1';
+	if (!list) return workbenchAllowed(email);
 	return list
 		.split(',')
 		.map((e) => e.trim().toLowerCase())
@@ -105,7 +110,15 @@ interface TicketMeta {
 	feedbackAt?: string;
 	/** Blockers sent back to the agent automatically since you last stepped in. */
 	autoFixes?: number;
+	/** Where a card made in Corpus came from, when not a synced integration item (a Linear search
+	 * pick today; other trackers later). Any provider: only the ref and link are used. */
+	source?: TicketSource | null;
+	/** Repositories picked when the card was made; Start uses them unless you pick others. */
+	repoPaths?: string[];
+	/** The human's own words for the agents, saved with the card and sent at Start. */
+	kickoff?: string;
 }
+export type TicketSource = { provider: string; ref: string; url: string };
 
 /** The card's repositories, reading cards started before multi-repository support too. */
 const reposOf = (m: TicketMeta): RepoMeta[] =>
@@ -160,17 +173,25 @@ function parseNotes(raw: string): Record<string, string> {
 
 export type AvailableRepo = { path: string; name: string; note: string };
 
-/** Every repository the configured lines point at (repos, or the clones inside folders), deduped. */
-export async function availableRepos(settings: {
-	roots: string[];
-	repoNotes: Record<string, string>;
-}): Promise<AvailableRepo[]> {
+/**
+ * Every repository Conductor can work in, deduped: what the configured lines point at (repos, or
+ * the clones inside folders) and the user's Workbench projects that are Git repositories.
+ */
+export async function availableRepos(
+	userId: string,
+	settings: { roots: string[]; repoNotes: Record<string, string> }
+): Promise<AvailableRepo[]> {
 	const seen = new Map<string, AvailableRepo>();
-	for (const root of settings.roots) {
-		const found = await conductorRepos(root).catch(() => [] as { path: string; name: string }[]);
-		for (const r of found as { path: string; name: string }[])
-			if (!seen.has(r.path)) seen.set(r.path, { ...r, note: settings.repoNotes[r.path] ?? '' });
-	}
+	const add = (r: { path: string; name: string }) => {
+		if (!seen.has(r.path)) seen.set(r.path, { ...r, note: settings.repoNotes[r.path] ?? '' });
+	};
+	for (const root of settings.roots)
+		for (const r of (await conductorRepos(root).catch(() => [])) as {
+			path: string;
+			name: string;
+		}[])
+			add(r);
+	for (const r of (await workbenchRepos(userId)) as { path: string; name: string }[]) add(r);
 	return [...seen.values()];
 }
 
@@ -420,7 +441,7 @@ export async function board(userId: string) {
 			resolvedAt: linked?.resolvedAt ?? null,
 			payload: linked?.payload ?? null,
 			title,
-			url
+			url: url || (c.meta as TicketMeta).source?.url || ''
 		};
 		const r = c.kind === 'review' && i.id ? byItem.get(i.id) : undefined;
 		let column = c.column as Column;
@@ -447,13 +468,13 @@ export async function board(userId: string) {
 				itemId: i.id,
 				kind: c.kind as 'ticket' | 'review',
 				column,
-				provider,
+				provider: meta.source?.provider ?? provider,
 				title: i.title,
 				subtitle: i.subtitle,
 				url: i.url,
 				body: c.body,
 				state: i.state,
-				ref: ref(provider, i),
+				ref: meta.source?.ref || ref(provider, i),
 				author: (i.payload as { author?: string } | null)?.author ?? null,
 				plannedFor: c.plannedFor,
 				chatId: c.chatId,
@@ -463,9 +484,13 @@ export async function board(userId: string) {
 				repos: reposOf(meta)
 					.map((r) => r.name)
 					.filter(Boolean),
-				repoPaths: reposOf(meta)
-					.map((r) => r.path)
-					.filter(Boolean),
+				// Before Start: the repositories picked when the card was made.
+				repoPaths: reposOf(meta).length
+					? reposOf(meta)
+							.map((r) => r.path)
+							.filter(Boolean)
+					: (meta.repoPaths ?? []),
+				kickoff: meta.kickoff ?? '',
 				prs: reposOf(meta).flatMap((r) =>
 					r.pr?.url ? [{ repo: r.pr.repo, number: r.pr.number, url: r.pr.url }] : []
 				),
@@ -509,7 +534,7 @@ export async function board(userId: string) {
 		});
 	}
 
-	const repos = await availableRepos(settings);
+	const repos = await availableRepos(userId, settings);
 	return { cards, activity: await activity(userId), settings, repos };
 }
 
@@ -587,7 +612,7 @@ function ticketAgent(
 		if (m?.[1]?.toUpperCase() === 'DONE') {
 			patch.summary = text.replace(MARKER, '').trim().slice(0, 4000) || null;
 			patch.blocked = null;
-			const ticket = { ...i, ref: ref(provider, i) };
+			const ticket = { ...i, ref: meta.source?.ref || ref(provider, i) };
 			void patchMeta(c.id, patch);
 			background(c.id, () =>
 				openPr(userId, c.id, { ...meta, ...patch }, ticket, readyWhen).catch((e) => {
@@ -897,14 +922,24 @@ export async function startTicket(
 		error(409, 'Agents are already on this ticket');
 	const settings = await conductorSettings(userId);
 	const { readyWhen, preReview } = settings;
-	const available = await availableRepos(settings);
-	const tref = ref(row.provider, row);
+	const available = await availableRepos(userId, settings);
+	const startMeta = row.card.meta as TicketMeta;
+	const source = startMeta.source ?? null;
+	const tref = source?.ref || ref(row.provider, row);
+	const ticketUrl = row.url || source?.url || '';
+	kickoff ||= startMeta.kickoff ?? '';
 	// The previous thread was removed: open a new one in the same worktrees, keeping branches and PRs.
 	const previous = row.card.chatId ? reposOf(row.card.meta as TicketMeta) : [];
 	let chosen: string[] = [];
 	if (!previous.length) {
 		// Only repositories Conductor lists for the configured folders.
-		chosen = repoPaths.length ? repoPaths : available.length === 1 ? [available[0]!.path] : [];
+		chosen = repoPaths.length
+			? repoPaths
+			: startMeta.repoPaths?.length
+				? startMeta.repoPaths
+				: available.length === 1
+					? [available[0]!.path]
+					: [];
 		const allowed = new Set(available.map((r) => r.path));
 		if (!chosen.length) error(400, 'Choose at least one repository');
 		if (chosen.some((p) => !allowed.has(p))) error(400, 'Unknown repository');
@@ -925,7 +960,7 @@ export async function startTicket(
 	);
 	const prompt = [
 		`Work this ticket${tref ? ` (${tref})` : ''}: ${row.title}`,
-		...(row.url ? [row.url] : []),
+		...(ticketUrl ? [ticketUrl] : []),
 		// Workbench wakes every @handle in a message; a ticket mentioning someone must not start an agent,
 		// so break each @handle with a zero-width space.
 		...(description
@@ -950,7 +985,13 @@ export async function startTicket(
 				]
 			: []),
 		'',
-		'Implement it. Inspect the code first and keep the change focused.',
+		'Start with a short spec in your first reply, before editing: what is in scope, what is explicitly',
+		'out, the acceptance criteria, and how you will check each one. Base it on the ticket and the code.',
+		'Only if something is genuinely unclear (you could build the wrong thing, or it needs a product',
+		'call), stop there and end with `CONDUCTOR: BLOCKED` followed by all your questions at once. A',
+		'reasonable assumption is not a question: note it in the spec and carry on without waiting.',
+		'',
+		'Then implement it. Inspect the code first and keep the change focused.',
 		'You have full shell access: run the tests, type checks and builds that cover your change, and fix',
 		'what fails before you finish. Commit if you like, but stay on your branch and do not push, open',
 		`PRs or touch other branches: Conductor pushes and opens the PR (${readyWhen === 'draft_pr' ? 'as a draft' : 'ready for review'}) once you finish.`,
@@ -973,7 +1014,8 @@ export async function startTicket(
 				]
 			: []),
 		'',
-		'End your final reply with a short summary of what changed, then a last line that is exactly',
+		'End your final reply with a short summary of what changed and each acceptance criterion with how',
+		'you checked it (the command and its result), then a last line that is exactly',
 		'`CONDUCTOR: DONE`. If you need a decision from the human instead, end with',
 		'`CONDUCTOR: BLOCKED <your question>`.'
 	].join('\n');
@@ -1019,6 +1061,7 @@ export async function startTicket(
 			chatId: started.chatId,
 			prUrl: null,
 			meta: {
+				...(source ? { source } : {}),
 				workspaceId: started.repos[0].workspaceId,
 				repos: started.repos,
 				ticketBody: description.slice(0, 6000) || null,
@@ -1056,7 +1099,7 @@ export async function addRepo(userId: string, cardId: string, repoPath: string) 
 	// A push rewrites the card's repositories when it ends.
 	if (busy.has(cardId)) error(409, 'Conductor is opening this ticket’s PR. Try again in a moment.');
 	const repos = reposOf(c.meta as TicketMeta);
-	const r = (await availableRepos(await conductorSettings(userId))).find(
+	const r = (await availableRepos(userId, await conductorSettings(userId))).find(
 		(x) => x.path === repoPath
 	);
 	if (!r) error(400, 'Unknown repository');
@@ -1170,10 +1213,21 @@ export async function moveCard(userId: string, cardId: string, column: Column, a
 	);
 }
 
-/** Makes a ticket that lives only in Corpus, unless a card on the board already has the title. */
+/**
+ * Makes a ticket that lives only in Corpus, unless a card on the board already has the title. It can
+ * carry where it came from, the repositories and the human's words for the agents, and start at once.
+ */
 export async function createCard(
 	userId: string,
-	input: { title: string; body: string; column: Column },
+	input: {
+		title: string;
+		body: string;
+		column: Column;
+		source?: TicketSource | null;
+		repoPaths?: string[];
+		kickoff?: string;
+		start?: boolean;
+	},
 	actor = 'you'
 ) {
 	const same = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -1181,6 +1235,17 @@ export async function createCard(
 		(c) => c.column !== 'done' && same(c.title) === same(input.title)
 	);
 	if (existing) return { id: existing.id, column: existing.column, created: false };
+	if (input.repoPaths?.length) {
+		const allowed = new Set(
+			(await availableRepos(userId, await conductorSettings(userId))).map((r) => r.path)
+		);
+		if (input.repoPaths.some((p) => !allowed.has(p))) error(400, 'Unknown repository');
+	}
+	const meta = {
+		...(input.source ? { source: input.source } : {}),
+		...(input.repoPaths?.length ? { repoPaths: input.repoPaths } : {}),
+		...(input.kickoff?.trim() ? { kickoff: input.kickoff.trim() } : {})
+	} satisfies TicketMeta;
 	const [row] = await db
 		.insert(card)
 		.values({
@@ -1188,11 +1253,27 @@ export async function createCard(
 			kind: 'ticket',
 			title: input.title,
 			body: input.body || null,
-			column: input.column
+			column: input.column,
+			meta
 		})
 		.returning({ id: card.id });
 	await log(userId, row!.id, 'created', `Created in ${LABEL[input.column]}`, actor);
+	if (input.start) {
+		await startTicket(userId, row!.id);
+		return { id: row!.id, column: 'working' as Column, created: true };
+	}
 	return { id: row!.id, column: input.column, created: true };
+}
+
+/** Live search of the user's Linear workspace, for picking a ticket to make a card from. */
+export async function searchLinear(userId: string, term: string) {
+	const [c] = await db
+		.select()
+		.from(conn)
+		.where(and(eq(conn.userId, userId), eq(conn.provider, 'linear'), eq(conn.status, 'active')))
+		.limit(1);
+	if (!c) error(400, 'Connect Linear in Integrations first');
+	return searchLinearIssues(await accessToken(c), term);
 }
 
 /**

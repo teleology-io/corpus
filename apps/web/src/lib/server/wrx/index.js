@@ -118,6 +118,18 @@ export function host(userId) {
 	return h;
 }
 
+/** The repositories in the user's Workbench projects, for Conductor's repository list. */
+export async function workbenchRepos(userId) {
+	if (!hosts.has(userId) && !hasState(userDirectory(userId))) return [];
+	const found = [];
+	for (const p of host(userId).store.state.projects) {
+		// A plain-folder project of several clones offers each clone.
+		if (!p.folder) found.push({ path: p.path, name: p.name });
+		else if (fs.existsSync(p.path)) found.push(...(await conductorRepos(p.path).catch(() => [])));
+	}
+	return found;
+}
+
 /**
  * Every workbench task for a user, labelled with its project and workspace, for the Corpus
  * dashboard. Users who never opened the workbench get [] without creating any state.
@@ -141,16 +153,9 @@ export function workbenchTasks(userId) {
 	});
 }
 
-// The steps every Workbench task goes through. A task run moves through them on its own
-// (server/task-runs.ts); any can also be set by hand.
+// The steps of a Workbench task from before tasks became Conductor tickets, set by hand from the dashboard.
 export const TASK_STEPS = ['todo', 'plan', 'build', 'review', 'pr', 'done'];
 export const taskStatus = (step) => (step === 'todo' ? 'todo' : step === 'done' ? 'done' : 'doing');
-
-/** The user's Workbench state and a way to save it, for task runs. */
-export function taskHost(userId) {
-	const { engine, store } = host(userId);
-	return { state: store.state, changed: () => engine.changed() };
-}
 
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g;
 const githubRepo = (remoteUrl) =>
@@ -848,34 +853,6 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 			case 'commit':
 				result = await engine.commit(body.workspaceId, body.message);
 				break;
-			case 'tasks': {
-				store.get('workspaces', body.workspaceId);
-				const linear = body.linear
-					? {
-							id: String(body.linear.id),
-							ref: String(body.linear.ref || ''),
-							url: String(body.linear.url || '')
-						}
-					: null;
-				result = {
-					id: id(),
-					workspaceId: body.workspaceId,
-					title: requireText(body.title, 'Task title').slice(0, 300),
-					body: String(body.body || '').slice(0, 20000),
-					linear,
-					kickoff: String(body.kickoff || '').slice(0, 20000),
-					repoPaths: Array.isArray(body.repoPaths) ? body.repoPaths.map(String).slice(0, 20) : [],
-					readyWhen: body.readyWhen === 'ci_green' ? 'ci_green' : 'draft_pr',
-					preReview: body.preReview !== false,
-					skipPlan: body.skipPlan === true,
-					status: 'todo',
-					step: 'todo',
-					createdAt: now()
-				};
-				store.state.tasks.push(result);
-				engine.changed();
-				break;
-			}
 			case 'automation':
 				result = saveAutomation(userId, body);
 				break;

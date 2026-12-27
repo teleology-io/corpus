@@ -20,12 +20,7 @@ dev: setup ## Install, configure, start services, migrate, run all apps
 	@echo "  Corpus is starting: open http://localhost:2222/workbench"
 	@echo "  The first time, Workbench walks you through installing and signing in to an AI agent."
 	@echo ""
-	$(if $(filter conductor,$(MAKECMDGOALS)),CONDUCTOR=1 )pnpm dev
-
-# `make dev conductor`: dev with the hidden Conductor board on. (Make can't take `--conductor`;
-# it reads any --flag as its own option.) `make dev CONDUCTOR=1` does the same.
-conductor: ## Use as `make dev conductor` to turn on the hidden Conductor board
-	@$(if $(filter dev,$(MAKECMDGOALS)),:,$(MAKE) dev conductor)
+	pnpm dev
 
 setup: tools install env models services migrate ## Everything `dev` needs, without starting the apps
 

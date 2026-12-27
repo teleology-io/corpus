@@ -106,8 +106,13 @@
 	function select(card: ConductorCard) {
 		selectedId = card.id;
 		note = '';
-		kickoff = '';
-		chosen = data.repos.length === 1 ? { [data.repos[0]!.path]: true } : {};
+		kickoff = card.kickoff ?? '';
+		// The repositories picked when the card was made, else the only one there is.
+		chosen = card.repoPaths.length
+			? Object.fromEntries(card.repoPaths.map((p) => [p, true]))
+			: data.repos.length === 1
+				? { [data.repos[0]!.path]: true }
+				: {};
 	}
 
 	async function start(card: ConductorCard) {

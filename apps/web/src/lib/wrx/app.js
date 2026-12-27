@@ -580,7 +580,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 	function overview(chats) {
 		const w = current(),
 			e = env(),
-			tasks = state.tasks.filter((t) => t.workspaceId === w.id);
+			tasks = (loadConductor(), projectTickets());
 		const active = chats.filter((c) => c.status === 'running').length;
 		const folder = project()?.folder;
 		return `<div class="overview-top"><div><h2>A little focus goes a long way.</h2><p>Your code, conversations, and services. One workspace.</p></div><span class="mono muted">${esc(new Date(w.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))}</span></div><div class="stats${folder ? ' stats-two' : ''}"><div>${icon('chat')}<span>Agent conversations</span><strong>${chats.length}<small>${active ? `${active} running` : 'Ready when you are'}</small></strong></div><div>${icon('branch')}<span>Working branch</span><strong class="branch-name">${esc(w.branch)}<small>${folder ? 'This folder' : 'Independent Git checkout'}</small></strong></div>${folder ? '' : `<div>${icon('box')}<span>Dependency environment</span><strong>${e ? esc(e.scope === 'shared' ? 'Shared VM' : 'Isolated VM') : 'Not attached'}<small>${e ? esc(e.name) : 'Choose the right amount of isolation'}</small></strong></div>`}</div><div class="${folder ? 'one-column' : 'two-columns'}"><section class="panel"><div class="panel-heading"><h3>${icon('chat')}Agent conversations</h3><button class="text-button" data-action="chat">New chat ${icon('plus')}</button></div>${
@@ -600,7 +600,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		return `<section class="panel"><div class="panel-heading"><h3>${icon('box')}Workspace environment</h3>${badge(e?.status || 'Unconfigured', e?.status === 'running' ? 'green' : '')}</div><div class="environment-summary"><div class="environment-art">${icon('box')}<span>${e ? e.scope.toUpperCase() : 'YOUR RUNTIME'}</span></div><h3>${e ? esc(e.name) : 'Keep dependencies in their place.'}</h3><p>${e ? `${e.cpus} CPUs · ${e.memory} GB memory · ${e.disk} GB disk` : 'Reuse a shared VM for speed, or give this<br>workspace a dedicated VM for isolation.'}</p>${btn(e ? 'Manage environment' : 'Attach an environment', e ? 'runtime-view' : 'environment', 'arrow')}</div></section></div>`;
 	}
 	function taskPanel(tasks) {
-		return `<section class="panel next-panel"><div><span class="eyebrow">MAKE PROGRESS</span><h3>${tasks.length ? `${tasks.filter((t) => t.status === 'done').length} of ${tasks.length} tasks complete` : 'Big ideas, manageable steps.'}</h3><p>Keep a lightweight task list alongside the work.</p></div>${btn('Open task list', 'tasks', 'arrow')}</section>`;
+		return `<section class="panel next-panel"><div><span class="eyebrow">MAKE PROGRESS</span><h3>${tasks.length ? `${tasks.filter((t) => t.column === 'done').length} of ${tasks.length} tasks done` : 'Big ideas, manageable steps.'}</h3><p>Hand a task to agents and get a PR back.</p></div>${btn('Open task list', 'tasks', 'arrow')}</section>`;
 	}
 	const PRESETS = [
 		{
@@ -2367,23 +2367,21 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}`;
 	}
 	// Tasks: every task goes through the same steps. Start hands it to agents, who move it along.
-	const TASK_STEPS = [
-		['todo', 'To do'],
-		['plan', 'Plan'],
-		['build', 'Build'],
-		['review', 'Review'],
-		['pr', 'PR'],
-		['done', 'Done']
+	// Tasks are Conductor tickets: this tab is the Conductor board narrowed to this project's
+	// repositories. Agents work each one start to finish and Conductor opens the PRs.
+	const TASK_COLUMNS = [
+		['inbox', 'Inbox', 'todo'],
+		['today', 'Today', 'plan'],
+		['working', 'Agents working', 'build'],
+		['ready', 'Ready for you', 'pr'],
+		['done', 'Done', 'done']
 	];
-	// The repositories this workspace's tasks can run in, from /api/workbench-tasks.
-	const taskRuns = { for: null, repos: [], defaults: { readyWhen: 'draft_pr', preReview: true } };
-	// The task whose step menu is open.
-	let taskStepMenu = null;
-	async function tasksApi(body) {
+	const conductor = { at: 0, loading: false, cards: [], repos: [], error: '' };
+	// The card whose Move menu is open.
+	let taskMoveMenu = null;
+	async function conductorApi(body) {
 		const res = await fetch(
-			body
-				? '/api/workbench-tasks'
-				: `/api/workbench-tasks?workspaceId=${encodeURIComponent(workspaceId)}`,
+			'/api/conductor',
 			body
 				? {
 						method: 'POST',
@@ -2394,65 +2392,70 @@ export function mountWrx(root, { onSidebar } = {}) {
 		);
 		const data = await res.json().catch(() => ({}));
 		if (!res.ok) throw new Error(data.message || data.error || 'Request failed');
+		if (data.cards)
+			Object.assign(conductor, { at: Date.now(), cards: data.cards, repos: data.repos });
 		return data;
 	}
-	function taskCard(t) {
-		const run = t.run;
-		const prs = (run?.repos ?? []).filter((r) => r.pr);
-		const active = run && !['todo', 'done'].includes(t.step);
-		const state = !run
-			? ''
-			: run.blocked
-				? `<small class="task-state blocked">${esc(run.blocked)}</small>`
-				: run.waiting === 'plan'
-					? '<small class="task-state waiting">Plan ready for your OK</small>'
-					: active
-						? `<small class="task-state">${t.step === 'pr' ? (prs.length ? 'Waiting for CI' : 'Opening the PR…') : 'Agents working'}</small>`
+	// Agents and CI move cards on their own, so a view older than this fetches the board again.
+	function loadConductor(force = false) {
+		if (conductor.loading || (!force && Date.now() - conductor.at < 15_000)) return;
+		conductor.loading = true;
+		conductorApi()
+			.then(() => (conductor.error = ''))
+			.catch((e) => Object.assign(conductor, { at: Date.now(), error: e.message }))
+			.finally(() => {
+				conductor.loading = false;
+				render();
+			});
+	}
+	const inProject = (p, path) => !!p && (path === p.path || path.startsWith(`${p.path}/`));
+	function projectTickets() {
+		const p = project();
+		return conductor.cards.filter(
+			(c) => c.kind === 'ticket' && c.repoPaths.some((path) => inProject(p, path))
+		);
+	}
+	function taskCard(c) {
+		const state = c.blocked
+			? `<small class="task-state blocked">${esc(c.blocked)}</small>`
+			: c.agentRunning
+				? '<small class="task-state">Agents working</small>'
+				: c.opening
+					? '<small class="task-state">Opening the PR…</small>'
+					: c.column === 'working' && c.prs.length
+						? '<small class="task-state">Waiting for CI</small>'
 						: '';
+		const startable = !c.chatId || c.chatGone;
 		const actions = [
-			(!run && t.step !== 'done') || run?.blocked?.startsWith('The agent thread was deleted')
-				? `<button class="text-button" data-task-start="${t.id}">${icon('arrow')}${run ? 'Restart' : 'Start'}</button>`
+			startable && c.column !== 'done'
+				? `<button class="text-button" data-task-start="${c.id}">${icon('arrow')}${c.chatGone ? 'Restart' : 'Start'}</button>`
 				: '',
-			run?.waiting === 'plan'
-				? `<button class="text-button" data-task-approve="${t.id}">${icon('check')}Approve plan</button>`
+			c.chatId && !c.chatGone
+				? `<button class="text-button" data-task-back="${c.id}">Send back</button><a class="text-button" href="/workbench?${new URLSearchParams({ workspace: c.workspaceId, tab: 'agents', chat: c.chatId })}">Thread</a>`
 				: '',
-			run ? `<button class="text-button" data-task-back="${t.id}">Send back</button>` : '',
-			run
-				? `<a class="text-button" href="/workbench?${new URLSearchParams({ workspace: run.workspaceId, tab: 'agents', chat: run.chatId })}">Thread</a>`
-				: '',
-			...prs.map(
-				(r) =>
-					`<a class="text-button" href="${esc(r.pr.url)}" target="_blank" rel="noreferrer">${esc(r.pr.repo)}#${r.pr.number}</a>`
+			...c.prs.map(
+				(pr) =>
+					`<a class="text-button" href="${esc(pr.url)}" target="_blank" rel="noreferrer">${esc(pr.repo)}#${pr.number}</a>`
 			)
 		].join('');
-		const label = TASK_STEPS.find(([value]) => value === t.step)?.[1] ?? t.step;
+		const [, label, dot] = TASK_COLUMNS.find(([id]) => id === c.column) ?? TASK_COLUMNS[0];
 		const menu =
-			taskStepMenu === t.id
-				? `<div class="task-step-menu" role="menu">${TASK_STEPS.map(([value, name]) => `<button type="button" role="menuitemradio" aria-checked="${t.step === value}" data-task-step="${t.id}" data-step="${value}"><i class="task-dot ${value}"></i>${name}</button>`).join('')}</div>`
+			taskMoveMenu === c.id
+				? `<div class="task-step-menu" role="menu">${TASK_COLUMNS.map(([id, name, d]) => `<button type="button" role="menuitemradio" aria-checked="${c.column === id}" data-task-move="${c.id}" data-column="${id}"><i class="task-dot ${d}"></i>${name}</button>`).join('')}</div>`
 				: '';
-		return `<article class="task-card${run?.blocked ? ' blocked' : ''}"><p>${t.linear?.ref ? `<a class="task-ref" href="${esc(t.linear.url)}" target="_blank" rel="noreferrer">${esc(t.linear.ref)}</a> ` : ''}${esc(t.title)}</p>${state}<div class="task-actions">${actions}</div><div class="task-foot"><div class="task-step"><button type="button" class="task-pill" data-task-step-menu="${t.id}" aria-haspopup="menu" aria-expanded="${taskStepMenu === t.id}" aria-label="Task step: ${esc(label)}"><i class="task-dot ${t.step}"></i>${esc(label)}${icon('chevron')}</button>${menu}</div><button type="button" class="square task-delete" data-task-delete="${t.id}" aria-label="Delete task" title="Delete task">×</button></div></article>`;
+		return `<article class="task-card${c.blocked ? ' blocked' : ''}"><p>${c.ref && c.url ? `<a class="task-ref" href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.ref)}</a> ` : ''}${esc(c.title)}</p>${state}<div class="task-actions">${actions}</div><div class="task-foot"><div class="task-step"><button type="button" class="task-pill" data-task-move-menu="${c.id}" aria-haspopup="menu" aria-expanded="${taskMoveMenu === c.id}" aria-label="Move: ${esc(label)}"><i class="task-dot ${dot}"></i>${esc(label)}${icon('chevron')}</button>${menu}</div></div></article>`;
 	}
 	function tasksView() {
-		if (taskRuns.for !== workspaceId) {
-			taskRuns.for = workspaceId;
-			const id = workspaceId;
-			tasksApi()
-				.then((r) => {
-					if (taskRuns.for !== id) return;
-					taskRuns.repos = r.repos;
-					taskRuns.defaults = r.defaults ?? taskRuns.defaults;
-				})
-				.catch(() => {});
-		}
-		const tasks = state.tasks.filter((t) => t.workspaceId === workspaceId);
-		return `<div class="section-title"><div><h2>A clear path forward.</h2><p>Add a task or pick one from Linear. Start hands it to agents: they plan, wait for your OK, build, get it reviewed and open a PR.</p></div>${btn('Add task', 'task', 'plus', 'primary')}</div><div class="task-board">${TASK_STEPS.map(
-			([step, title]) =>
-				`<section class="task-column"><h3><i class="task-dot ${step}"></i>${title}<span>${tasks.filter((t) => t.step === step).length}</span></h3>${
-					tasks
-						.filter((t) => t.step === step)
-						.map(taskCard)
-						.join('') || '<div class="task-empty">Nothing here.</div>'
-				}</section>`
+		loadConductor();
+		const tickets = projectTickets();
+		const head = `<div class="section-title"><div><h2>A clear path forward.</h2><p>Tasks are Conductor tickets for this project. Start hands one to agents: they write a short spec (asking you only if something is unclear), build, check and get it reviewed, and Conductor opens the PR. <a href="/conductor">Open Conductor</a></p></div>${btn('Add task', 'task', 'plus', 'primary')}</div>`;
+		if (!conductor.at)
+			return `${head}${conductor.error ? `<p class="review-warning">${esc(conductor.error)}</p>` : '<p class="muted">Loading…</p>'}`;
+		return `${head}${conductor.error ? `<p class="review-warning">${esc(conductor.error)}</p>` : ''}<div class="task-board">${TASK_COLUMNS.map(
+			([column, title, dot]) => {
+				const here = tickets.filter((c) => c.column === column);
+				return `<section class="task-column"><h3><i class="task-dot ${dot}"></i>${title}<span>${here.length}</span></h3>${here.map(taskCard).join('') || '<div class="task-empty">Nothing here.</div>'}</section>`;
+			}
 		).join('')}</div>`;
 	}
 	// Automations: a scheduled check in this workspace and what to do when its condition holds or not.
@@ -4226,36 +4229,42 @@ export function mountWrx(root, { onSidebar } = {}) {
 		},
 		task: async () => {
 			let picked = null;
-			const wid = workspaceId;
-			if (taskRuns.for !== wid) {
-				const r = await tasksApi().catch(() => null);
-				if (wid !== workspaceId) return;
-				taskRuns.for = wid;
-				taskRuns.repos = r?.repos ?? [];
-				taskRuns.defaults = r?.defaults ?? taskRuns.defaults;
-			}
-			const { repos, defaults } = taskRuns;
+			const p = project();
+			if (!conductor.at) await conductorApi().catch(() => null);
+			if (project() !== p) return;
+			const repos = conductor.repos.filter((r) => inProject(p, r.path));
+			if (!repos.length)
+				return toast(
+					p?.folder
+						? 'This folder has no Git repositories for agents to work in'
+						: 'Conductor can’t see this repository yet. Reload the page and try again',
+					'error'
+				);
 			const repoField =
 				repos.length > 1
 					? `<fieldset class="task-repos"><legend>Repositories</legend><small>Each gets its own worktree and branch, and a PR if it changes.</small>${repos.map((r) => `<label class="check"><input type="checkbox" name="repoPaths" value="${esc(r.path)}"> ${esc(r.name)} <small>${esc(r.path)}</small></label>`).join('')}</fieldset>`
 					: '';
 			modal(
 				'Add a task',
-				'Say what needs doing. Tick Search Linear to find an issue as you type and link it.',
-				`${field('What needs doing?', 'title', 'e.g. Add session expiry tests')}<label class="check"><input type="checkbox" id="linear-on" ${localStorage.getItem('wrx.taskLinear') === '1' ? 'checked' : ''}> Search Linear</label><div id="linear-results" class="linear-results"></div><label>Details<textarea name="body" rows="3" placeholder="Optional: the description, filled in from Linear"></textarea></label><label>Kickstart prompt <small>optional</small><textarea name="kickoff" rows="4" placeholder="A plan, a sharper definition, or how you want it done. Sent to the agents word for word."></textarea></label>${repoField}<fieldset class="task-done"><legend>Done when</legend><label class="check"><input type="radio" name="readyWhen" value="draft_pr" ${defaults.readyWhen === 'draft_pr' ? 'checked' : ''}> A draft PR is up</label><label class="check"><input type="radio" name="readyWhen" value="ci_green" ${defaults.readyWhen === 'ci_green' ? 'checked' : ''}> The PR is ready for review and CI passes</label><label class="check"><input type="checkbox" name="preReview" ${defaults.preReview ? 'checked' : ''}> Review before the PR (Integrator and Breaker)</label><label class="check"><input type="checkbox" name="skipPlan"> Skip plan approval: start building straight away</label></fieldset>`,
+				'Say what needs doing and how you’ll know it’s done. Tick Search Linear to find an issue as you type and link it.',
+				`${field('What needs doing?', 'title', 'e.g. Add session expiry tests')}<label class="check"><input type="checkbox" id="linear-on" ${localStorage.getItem('wrx.taskLinear') === '1' ? 'checked' : ''}> Search Linear</label><div id="linear-results" class="linear-results"></div><label>Details<textarea name="body" rows="4" placeholder="The goal, what's out of scope and what done looks like. Filled in from Linear when you link an issue."></textarea></label><label>Kickstart prompt <small>optional</small><textarea name="kickoff" rows="3" placeholder="A plan, a sharper definition, or how you want it done. Sent to the agents word for word."></textarea></label>${repoField}<label class="check"><input type="checkbox" name="start" checked> Start agents now</label>`,
 				'Add task',
-				(body, form) =>
-					api('tasks', {
+				async (body, form) => {
+					const repoPaths = repos.length > 1 ? form.getAll('repoPaths') : [repos[0].path];
+					if (!repoPaths.length) throw new Error('Choose at least one repository');
+					const start = form.has('start');
+					await conductorApi({
+						action: 'create',
 						title: body.title,
 						body: body.body,
 						kickoff: body.kickoff,
-						repoPaths: form.getAll('repoPaths'),
-						readyWhen: body.readyWhen,
-						preReview: form.has('preReview'),
-						skipPlan: form.has('skipPlan'),
-						workspaceId: wid,
-						linear: picked
-					})
+						repoPaths,
+						source: picked,
+						start
+					});
+					toast(start ? 'Agents started' : 'Task added');
+					render();
+				}
 			);
 			const form = $('#modal-form');
 			// form.title is the form's own title attribute, so look the fields up by name.
@@ -4273,7 +4282,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 				}
 				timer = setTimeout(async () => {
 					try {
-						({ issues: hits } = await tasksApi({ action: 'linear_search', term }));
+						({ issues: hits } = await conductorApi({ action: 'linear_search', term }));
 						// Unticked or picked while the search ran.
 						if (picked || !toggle.checked) return;
 						results.innerHTML =
@@ -4304,7 +4313,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 				}
 				const h = hits[event.target.closest('[data-hit]')?.dataset.hit];
 				if (!h) return;
-				picked = { id: h.id, ref: h.ref, url: h.url };
+				picked = { provider: 'linear', ref: h.ref, url: h.url };
 				title.value = h.title;
 				form.elements.namedItem('body').value = h.description;
 				results.innerHTML = `<small>Linked to <b>${esc(h.ref)}</b>. <button type="button" class="text-button" data-unlink>Unlink</button></small>`;
@@ -4557,9 +4566,9 @@ export function mountWrx(root, { onSidebar } = {}) {
 		}
 		const row = event.target.closest('[data-dl-pick]');
 		if (row) return pickChangeRow(Number(row.dataset.dlPick), event.shiftKey);
-		// The task step menu closes on any click outside it.
-		if (taskStepMenu && !event.target.closest('.task-step')) {
-			taskStepMenu = null;
+		// The task Move menu closes on any click outside it.
+		if (taskMoveMenu && !event.target.closest('.task-step')) {
+			taskMoveMenu = null;
 			render();
 		}
 		// The Files path picker closes on any click outside it.
@@ -4765,60 +4774,36 @@ export function mountWrx(root, { onSidebar } = {}) {
 				);
 			}
 			if (target.dataset.taskStart) {
-				const taskId = target.dataset.taskStart;
-				const repos = taskRuns.for === workspaceId ? taskRuns.repos : [];
-				const task = state.tasks.find((t) => t.id === taskId);
-				// A folder of repositories and none picked when the task was added: choose them now.
-				if (!task?.run && !task?.repoPaths?.length && repos.length > 1)
-					modal(
-						'Start this task',
-						'Agents get a new worktree of each repository you choose, and a PR for each one they change.',
-						`<fieldset class="task-repos"><legend>Repositories</legend>${repos.map((r) => `<label class="check"><input type="checkbox" name="repoPaths" value="${esc(r.path)}"> ${esc(r.name)} <small>${esc(r.path)}</small></label>`).join('')}</fieldset>`,
-						'Start',
-						(body, form) => {
-							const repoPaths = form.getAll('repoPaths');
-							if (!repoPaths.length) throw new Error('Choose at least one repository');
-							return tasksApi({ action: 'start', taskId, repoPaths });
-						}
-					);
-				else {
-					await tasksApi({ action: 'start', taskId });
-					toast('Agents started');
-					await refresh();
-				}
-			}
-			if (target.dataset.taskStepMenu) {
-				const id = target.dataset.taskStepMenu;
-				taskStepMenu = taskStepMenu === id ? null : id;
+				const cardId = target.dataset.taskStart;
+				await conductorApi({ action: 'start', cardId });
+				toast('Agents started');
 				return render();
 			}
-			if (target.dataset.taskStep) {
-				taskStepMenu = null;
-				await api('task-status', { id: target.dataset.taskStep, step: target.dataset.step });
-				return await refresh();
+			if (target.dataset.taskMoveMenu) {
+				const id = target.dataset.taskMoveMenu;
+				taskMoveMenu = taskMoveMenu === id ? null : id;
+				return render();
 			}
-			if (target.dataset.taskDelete) {
-				const taskId = target.dataset.taskDelete;
-				const task = state.tasks.find((t) => t.id === taskId);
-				confirmDanger(
-					'Delete task?',
-					`<b>${esc(task?.title ?? 'This task')}</b> is removed from the board.${task?.run ? ' Its thread, worktrees and PRs stay.' : ''}`,
-					'Delete task',
-					() => tasksApi({ action: 'delete', taskId })
-				);
-			}
-			if (target.dataset.taskApprove) {
-				await tasksApi({ action: 'approve', taskId: target.dataset.taskApprove });
-				await refresh();
+			if (target.dataset.taskMove) {
+				taskMoveMenu = null;
+				await conductorApi({
+					action: 'move',
+					cardId: target.dataset.taskMove,
+					column: target.dataset.column
+				});
+				return render();
 			}
 			if (target.dataset.taskBack) {
-				const taskId = target.dataset.taskBack;
+				const cardId = target.dataset.taskBack;
 				modal(
 					'Send back to the agents',
 					'Your note goes to the task thread.',
 					'<label>Note<textarea name="note" rows="4" required></textarea></label>',
 					'Send',
-					(body) => tasksApi({ action: 'send_back', taskId, note: body.note })
+					async (body) => {
+						await conductorApi({ action: 'send_back', cardId, note: body.note });
+						render();
+					}
 				);
 			}
 			if (target.dataset.restore) {

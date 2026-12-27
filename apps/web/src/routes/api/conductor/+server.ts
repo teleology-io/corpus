@@ -7,8 +7,10 @@ import {
 	clearDone,
 	COLUMNS,
 	confirmPlan,
+	createCard,
 	moveCard,
 	requireConductor,
+	searchLinear,
 	sendBack,
 	startTicket
 } from '#lib/server/conductor.js';
@@ -38,6 +40,24 @@ const input = z.discriminatedUnion('action', [
 		repoPaths: z.array(z.string().max(4096)).max(20).optional(),
 		kickoff: z.string().max(20000).optional()
 	}),
+	z.object({
+		action: z.literal('create'),
+		title: z.string().trim().min(1).max(300),
+		body: z.string().max(20000).default(''),
+		column: z.enum(COLUMNS).default('inbox'),
+		source: z
+			.object({
+				provider: z.string().trim().min(1).max(40),
+				ref: z.string().trim().max(100),
+				url: z.string().url().max(2000)
+			})
+			.nullable()
+			.optional(),
+		repoPaths: z.array(z.string().max(4096)).max(20).optional(),
+		kickoff: z.string().max(20000).optional(),
+		start: z.boolean().optional()
+	}),
+	z.object({ action: z.literal('linear_search'), term: z.string().trim().min(1).max(200) }),
 	z.object({
 		action: z.literal('add_repo'),
 		cardId: z.string().uuid(),
@@ -72,6 +92,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		case 'start':
 			await startTicket(ctx.userId, i.cardId, i.repoPaths, i.kickoff);
 			break;
+		case 'create': {
+			const { action: _, ...card } = i;
+			const made = await createCard(ctx.userId, card);
+			return Response.json({ ...(await board(ctx.userId)), made });
+		}
+		case 'linear_search':
+			return Response.json({ issues: await searchLinear(ctx.userId, i.term) });
 		case 'add_repo':
 			await addRepo(ctx.userId, i.cardId, i.repoPath);
 			break;

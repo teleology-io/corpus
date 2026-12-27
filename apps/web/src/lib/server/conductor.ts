@@ -984,6 +984,17 @@ async function checkPrs(
 		watch(userId);
 		return;
 	}
+	// Every PR merged or closed: the work has landed (or been dropped), so the card is done.
+	if (details.length && details.every((d) => d.state !== 'open')) {
+		await db.update(card).set({ column: 'done' }).where(eq(card.id, cardId));
+		await log(
+			userId,
+			cardId,
+			'shipped',
+			`PR${details.length === 1 ? '' : 's'} merged or closed. Done`
+		);
+		return;
+	}
 	if (!ciGreen || c.column !== 'working') return;
 	let ready = true;
 	for (const [n, d] of details.entries()) {

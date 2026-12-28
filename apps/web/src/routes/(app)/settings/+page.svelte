@@ -235,9 +235,9 @@
 				<span class="flex min-w-0 flex-col">
 					<span class="font-semibold">Start Corpus when this computer starts</span>
 					<span class="text-sm text-muted">
-						Runs Corpus in the background when you log in, starting Docker first, then opens
-						Workbench in your browser. No terminal needed. Turning it off takes effect at the next
-						login; Corpus keeps running until then.
+						Runs Corpus in the background when you log in, then opens Workbench in your browser. No
+						terminal needed. Turning it off takes effect at the next login; Corpus keeps running
+						until then.
 					</span>
 				</span>
 				<Switch

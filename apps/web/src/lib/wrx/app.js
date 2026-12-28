@@ -813,6 +813,8 @@ export function mountWrx(root, { onSidebar } = {}) {
 			}
 			if (bullet.test(line) || numbered.test(line)) {
 				const pattern = bullet.test(line) ? bullet : numbered;
+				// A list a blank line or paragraph split off keeps counting from its own first number.
+				const first = pattern === numbered ? Number(line.match(/\d+/)[0]) : 1;
 				const items = [];
 				while (
 					i < lines.length &&
@@ -824,7 +826,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 				}
 				const tag = pattern === bullet ? 'ul' : 'ol';
 				out.push(
-					`<${tag}>${items
+					`<${tag}${first !== 1 ? ` start="${first}"` : ''}>${items
 						.map((x) => {
 							const box = x.match(/^\[( |x)\]\s*/i);
 							return `<li${box ? ` class="task ${box[1] === ' ' ? '' : 'checked'}"` : ''}>${inline(box ? x.slice(box[0].length) : x)}</li>`;

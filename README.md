@@ -15,7 +15,7 @@ Calendar, prescription cycles, reminders, collaborative notes, teams and GitHub/
 
 ## Setup
 
-Needs Node 22+ and Docker running. One command:
+Needs Node 22+, git and make. No Docker. One command:
 
 ```sh
 make dev    # installs deps, creates .env with secrets, starts Postgres, migrates, runs everything

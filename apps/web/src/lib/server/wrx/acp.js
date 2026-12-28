@@ -193,6 +193,13 @@ export class AcpClient {
 		});
 		return true;
 	}
+	/** Stops the running turn (spec `session/cancel`); its `session/prompt` then ends "cancelled". */
+	cancel() {
+		if (this.sessionId)
+			this.write(
+				`${JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })}\n`
+			);
+	}
 	/**
 	 * One parsed message from the agent's stdout.
 	 * @param {Json} msg

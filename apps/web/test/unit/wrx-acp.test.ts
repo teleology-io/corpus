@@ -407,7 +407,7 @@ describe('ACP agents', () => {
 		});
 	});
 
-	it('a message sent with interrupt stops the running turn and redirects the agent', async () => {
+	it('a message sent with interrupt cancels the running turn and keeps the agent process', async () => {
 		setup();
 		const a = await start('build it');
 		const kill = vi.mocked(process.kill);
@@ -415,13 +415,16 @@ describe('ACP agents', () => {
 		engine.turn('c', 'no, do the other thing', [], true);
 		const stopped = chat().messages.find((m) => m.role === 'agent');
 		expect(stopped).toMatchObject({ status: 'cancelled', redirected: true });
-		expect(kill).toHaveBeenCalledWith(-7, 'SIGTERM');
-		a.emit('close', null);
+		expect(a.received.at(-1)).toMatchObject({
+			method: 'session/cancel',
+			params: { sessionId: 'acp-1' }
+		});
+		expect(kill).not.toHaveBeenCalled();
+		end(a, 'cancelled');
 		for (let i = 0; i < 5; i++) await tick();
-		// The next turn runs in a new process and says why the last one ended.
-		const b = agents.at(-1)!;
-		expect(b).not.toBe(a);
-		const text = JSON.stringify(b.prompt!.params);
+		// The next turn runs in the same process and says why the last one ended.
+		expect(agents.at(-1)).toBe(a);
+		const text = JSON.stringify(a.prompt!.params);
 		expect(text).toContain('no, do the other thing');
 		expect(text).toContain('interrupted your last turn');
 		expect(
@@ -429,6 +432,26 @@ describe('ACP agents', () => {
 				.messages.filter((m) => m.role === 'agent')
 				.map((m) => m.status)
 		).toEqual(['cancelled', 'running']);
+	});
+
+	it('an agent that ignores the cancel is killed and the redirect runs in a new process', async () => {
+		setup();
+		const a = await start('build it');
+		const kill = vi.mocked(process.kill);
+		kill.mockClear();
+		vi.useFakeTimers({ toFake: ['setTimeout'] });
+		try {
+			engine.turn('c', 'no, do the other thing', [], true);
+			vi.advanceTimersByTime(5000);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(kill).toHaveBeenCalledWith(-7, 'SIGTERM');
+		a.emit('close', null);
+		for (let i = 0; i < 5; i++) await tick();
+		const b = agents.at(-1)!;
+		expect(b).not.toBe(a);
+		expect(JSON.stringify(b.prompt!.params)).toContain('no, do the other thing');
 	});
 
 	it('a message sent without interrupt waits for the running turn', async () => {

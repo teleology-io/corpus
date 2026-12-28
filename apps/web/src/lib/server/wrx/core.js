@@ -2073,18 +2073,34 @@ export class Engine {
 				: [chat.members.find((m) => m.id === chat.leadId) || chat.members[0]]) {
 			const run = interrupt && this.running.get(`${chat.id}:${m.id}`);
 			if (run) {
-				// Like Stop, but only for this member; its session resumes on the turn queued below.
+				// Stops only this member's turn; the turn queued below picks up in the same session.
 				const stopped = chat.messages.findLast(
 					(x) => x.memberId === m.id && x.status === 'running'
 				);
 				if (stopped) Object.assign(stopped, { status: 'cancelled', redirected: true });
-				this.killSession(`${chat.id}:${m.id}`);
-				if (run.child) {
-					const child = run.child;
-					killGroup(child, 'SIGTERM');
+				const key = `${chat.id}:${m.id}`;
+				const s = this.sessions.get(key);
+				if (s?.turn && !s.dead) {
+					// A live process stops just the turn, like Esc in the terminal, so its background jobs and
+					// session stay up. Killed only if the turn hasn't settled within a few seconds.
+					if (s.acp) s.acp.cancel();
+					else
+						s.child.stdin.write(
+							`${JSON.stringify({ type: 'control_request', request_id: `interrupt-${id()}`, request: { subtype: 'interrupt' } })}\n`
+						);
 					setTimeout(() => {
-						if (this.running.get(`${chat.id}:${m.id}`) === run) killGroup(child, 'SIGKILL');
-					}, 3000).unref();
+						if (this.running.get(key) === run) this.killSession(key);
+					}, 5000).unref();
+				} else {
+					// Codex runs a process per turn, so there is nothing to keep: end it like Stop does.
+					this.killSession(key);
+					const child = run.child;
+					if (child) {
+						killGroup(child, 'SIGTERM');
+						setTimeout(() => {
+							if (this.running.get(key) === run) killGroup(child, 'SIGKILL');
+						}, 3000).unref();
+					}
 				}
 			}
 			this.enqueue(chat, m, 0, 'you');
@@ -2216,7 +2232,7 @@ export class Engine {
 				? `The human attached ${files.length === 1 ? 'a file' : `${files.length} files`}. Read ${files.length === 1 ? 'it' : 'them'} from these absolute paths with your tools before replying (they are outside your working directory; do not edit them):\n${files.map((f) => `- ${f.name}${f.type ? ` (${f.type})` : ''}: ${f.path}`).join('\n')}`
 				: '',
 			chat.messages.findLast((m) => m.memberId === member.id && m.status !== 'running')?.redirected
-				? 'The human interrupted your last turn before you finished, to redirect you. Their newest message takes priority over what you were doing; check what you left half-done before continuing.'
+				? 'The human interrupted your last turn to redirect you. What you did before the stop is intact (edits, background jobs, this conversation); only a tool call running at that moment may not have finished. Their newest message takes priority: carry on from where you were unless it changes the plan, and redo only that interrupted step if it still matters.'
 				: '',
 			`${job.by === 'you' ? 'The human addressed you.' : `@${job.by} mentioned you and is waiting for your reply.`} Reply now as ${member.name}.`
 		]
@@ -2359,7 +2375,7 @@ export class Engine {
 			if (
 				data.type === 'turn.failed' ||
 				data.type === 'error' ||
-				(data.type === 'result' && data.is_error)
+				(data.type === 'result' && data.is_error && msg.status !== 'cancelled')
 			) {
 				resultError = true;
 				msg.error =

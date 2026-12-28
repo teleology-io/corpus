@@ -18,16 +18,24 @@ Calendar, prescription cycles, reminders, collaborative notes, teams and GitHub/
 Needs Node 22+ and Docker running. One command:
 
 ```sh
-make dev    # installs deps, creates .env with secrets, starts Postgres + Mailpit, migrates, runs everything
+make dev    # installs deps, creates .env with secrets, starts Postgres, migrates, runs everything
 ```
+
+No Docker needed: Postgres 17 comes from npm (`@embedded-postgres/*`) and runs in the background on
+`localhost:5431`, with its data in `.corpus/postgres` (`make stop` stops it). If you used the old
+Docker setup, the first `make dev` copies every database out of the Docker volume, checks every
+table's row count against the original, and keeps the dumps in `.corpus/backups`. The Docker volume
+is never deleted. `CORPUS_DB=docker make dev` still runs the Docker Postgres + Mailpit, but that copy
+no longer gets new data. `make mail` starts just Mailpit (dev inbox at http://localhost:8025, needs
+Docker); without it, outgoing email fails to send in dev.
 
 `make help` lists the rest (`stop`, `db-reset`, `studio`, `check`, `test`, …). Manual equivalent:
 
 ```sh
 cp .env.example .env              # fill in BETTER_AUTH_SECRET, ENCRYPTION_KEY (openssl rand -base64 32)
 pnpm dlx web-push generate-vapid-keys   # → PUBLIC_VAPID_KEY / VAPID_PRIVATE_KEY (optional, enables push)
-docker compose up -d              # Postgres :5432, Mailpit :1025 (UI at http://localhost:8025)
 pnpm install
+node scripts/postgres.mjs start   # Postgres :5431 (or: docker compose up -d, plus Mailpit :1025)
 pnpm db:migrate
 pnpm dev                          # web :2222, collab :1234, worker
 ```

@@ -42,6 +42,10 @@ export const PUT: RequestHandler = async ({ locals, request, url }) => {
 	const app = `${url.origin}/workbench`;
 	// Login sessions start with a bare PATH, so keep the one node, pnpm and docker were found on.
 	const PATH = process.env.PATH ?? '';
+	// Docker is needed only for CORPUS_DB=docker, or once so the first `make dev` can copy the old
+	// Docker database into the bundled Postgres (scripts/postgres.mjs). After that it's skipped.
+	const docker = process.env.CORPUS_DB === 'docker';
+	const copied = path.join(ROOT, '.corpus/postgres/PG_VERSION');
 	// Files to write, launcher last.
 	let files: [string, string][];
 	if (process.platform === 'win32') {
@@ -55,6 +59,9 @@ export const PUT: RequestHandler = async ({ locals, request, url }) => {
 				[
 					'@echo off',
 					`set "PATH=${PATH}"`,
+					...(docker
+						? ['set CORPUS_DB=docker']
+						: [`if exist "${copied}" goto run`, 'where docker >nul 2>&1 || goto run']),
 					'start "" "%ProgramFiles%\\Docker\\Docker\\Docker Desktop.exe"',
 					'set /a n=0',
 					':docker',
@@ -87,14 +94,19 @@ export const PUT: RequestHandler = async ({ locals, request, url }) => {
 					process.env.XDG_STATE_HOME || path.join(HOME, '.local/state'),
 					'corpus/autostart.log'
 				);
-		// Docker must be up before `make dev`'s checks run, and the browser opens once the app answers.
-		const script = [
-			`mkdir -p ${q(path.dirname(log))}; exec >>${q(log)} 2>&1`,
-			`export PATH=${q(PATH)}`,
+		// Docker (when needed) must be up before `make dev` runs, and the browser opens once the app answers.
+		const startDocker = [
 			mac
 				? 'open -ga Docker'
 				: 'docker info >/dev/null 2>&1 || systemctl --user start docker-desktop 2>/dev/null',
-			'for i in {1..90}; do docker info >/dev/null 2>&1 && break; sleep 2; done',
+			'for i in {1..90}; do docker info >/dev/null 2>&1 && break; sleep 2; done'
+		].join('; ');
+		const script = [
+			`mkdir -p ${q(path.dirname(log))}; exec >>${q(log)} 2>&1`,
+			`export PATH=${q(PATH)}`,
+			docker
+				? `export CORPUS_DB=docker; ${startDocker}`
+				: `if [ ! -e ${q(copied)} ] && command -v docker >/dev/null; then ${startDocker}; fi`,
 			`(for i in {1..150}; do curl -s -o /dev/null ${q(url.origin)} && { ${mac ? 'open' : 'xdg-open'} ${q(app)}; break; }; sleep 2; done) &`,
 			`cd ${q(ROOT)} || exit 1`,
 			// Tells the server the login item started it, so Update now can restart it.

@@ -1,13 +1,17 @@
-# Corpus dev tasks. `make dev` sets everything up (deps, .env, Postgres + Mailpit,
-# migrations) and starts web + collab + worker.
+# Corpus dev tasks. `make dev` sets everything up (deps, .env, Postgres, migrations) and starts
+# web + collab + worker. Postgres is bundled (scripts/postgres.mjs, data in .corpus/postgres), so no
+# Docker is needed. `CORPUS_DB=docker make dev` runs the old Docker Postgres + Mailpit instead.
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
+CORPUS_DB ?= embedded
+export CORPUS_DB
+
 PACKAGE_JSONS := package.json $(wildcard apps/*/package.json packages/*/package.json)
 INSTALLED := node_modules/.modules.yaml
 
-.PHONY: help dev conductor setup tools install env models services migrate stop down db-reset studio \
+.PHONY: help dev conductor setup tools install env models services mail migrate stop down db-reset studio \
 	check lint test build format clean \
 	deploy-build deploy-up deploy-logs deploy-down
 
@@ -24,14 +28,16 @@ dev: setup ## Install, configure, start services, migrate, run all apps
 
 setup: tools install env models services migrate ## Everything `dev` needs, without starting the apps
 
-tools: ## Verify node/pnpm/docker (enables pnpm via corepack if missing)
+tools: ## Verify node/pnpm (and docker with CORPUS_DB=docker; enables pnpm via corepack if missing)
 	@command -v node >/dev/null || { echo "Node.js 22.5+ is required: https://nodejs.org"; exit 1; }
 	@# 22.5 is the first release with node:sqlite (Workbench repo index and project memory).
 	@node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 5) ? 0 : 1)' || \
 		{ echo "Node.js 22.5+ is required (found $$(node -v))"; exit 1; }
 	@command -v pnpm >/dev/null || { echo "Enabling pnpm via corepack…"; corepack enable; }
-	@command -v docker >/dev/null || { echo "Docker is required: https://docs.docker.com/get-docker/"; exit 1; }
-	@docker info >/dev/null 2>&1 || { echo "Docker isn't running — start Docker Desktop and retry."; exit 1; }
+ifeq ($(CORPUS_DB),docker)
+	@command -v docker >/dev/null || { echo "CORPUS_DB=docker needs Docker: https://docs.docker.com/get-docker/"; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "Docker isn't running — start it and retry."; exit 1; }
+endif
 
 install: $(INSTALLED) ## Install dependencies (only when lockfile/package.json changed)
 
@@ -45,21 +51,37 @@ env: $(INSTALLED) ## Create .env with generated secrets (never overwrites existi
 models: ## Download the speech model for note dictation (skips if present)
 	@node scripts/fetch-asr-model.mjs
 
-services: ## Start Postgres + Mailpit and wait until healthy
+services: env ## Start Postgres and wait until it answers (first run copies data out of Docker)
+ifeq ($(CORPUS_DB),docker)
 	docker compose up -d --wait
+else
+	@node scripts/postgres.mjs start
+endif
+
+mail: ## Start Mailpit (dev email inbox at http://localhost:8025; needs Docker)
+	docker compose up -d --wait mailpit
 
 migrate: services ## Apply database migrations
 	pnpm db:migrate
 
-stop: ## Stop Postgres + Mailpit (keeps data)
+stop: ## Stop Postgres (keeps data)
+ifeq ($(CORPUS_DB),docker)
 	docker compose stop
+else
+	@node scripts/postgres.mjs stop
+endif
 
-down: ## Remove containers (keeps the database volume)
+down: ## Remove Docker containers (keeps the database volume)
 	docker compose down
 
-db-reset: ## DESTRUCTIVE: wipe the database volume and re-migrate
+db-reset: ## DESTRUCTIVE: wipe the database and re-migrate (.corpus/backups and Docker's volume stay)
 	@read -p "Delete ALL local Corpus data? [y/N] " ok && [ "$$ok" = y ]
+ifeq ($(CORPUS_DB),docker)
 	docker compose down -v
+else
+	node scripts/postgres.mjs stop
+	rm -rf .corpus/postgres
+endif
 	$(MAKE) migrate
 
 studio: services ## Open Drizzle Studio

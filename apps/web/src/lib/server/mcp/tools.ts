@@ -514,6 +514,21 @@ const conductor: Tool<AgentCtx>[] = [
 			body: z.string().max(20_000).default(''),
 			column: z.enum(COLUMNS).default('inbox'),
 			repoPaths: z.array(z.string().max(4096)).max(20).optional(),
+			designer: z
+				.object({
+					provider: z
+						.string()
+						.regex(/^(claude|codex|acp:[\w.-]+)$/)
+						.describe('claude, codex or acp:<id>'),
+					model: z
+						.string()
+						.trim()
+						.max(100)
+						.default('')
+						.describe('From agent_models; empty for the default')
+				})
+				.optional()
+				.describe('Adds a Designer agent to the ticket thread, for work with a user-facing part'),
 			start: z.boolean().default(false)
 		}),
 		run: (ctx, i) => createCard(ctx.userId, i, ctx.agent.member.name)

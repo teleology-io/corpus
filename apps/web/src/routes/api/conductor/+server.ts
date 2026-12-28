@@ -22,6 +22,15 @@ export const GET: RequestHandler = async ({ locals }) => {
 	return Response.json(await board(ctx.userId));
 };
 
+// The ticket's Designer agent: claude, codex or acp:<id>, and a model (empty: the agent's default).
+const designer = z
+	.object({
+		provider: z.string().regex(/^(claude|codex|acp:[\w.-]+)$/),
+		model: z.string().trim().max(100).default('')
+	})
+	.nullable()
+	.optional();
+
 const input = z.discriminatedUnion('action', [
 	z.object({ action: z.literal('plan'), cardIds: z.array(z.string().uuid()).max(100) }),
 	z.object({ action: z.literal('move'), cardId: z.string().uuid(), column: z.enum(COLUMNS) }),
@@ -38,7 +47,8 @@ const input = z.discriminatedUnion('action', [
 		action: z.literal('start'),
 		cardId: z.string().uuid(),
 		repoPaths: z.array(z.string().max(4096)).max(20).optional(),
-		kickoff: z.string().max(20000).optional()
+		kickoff: z.string().max(20000).optional(),
+		designer
 	}),
 	z.object({
 		action: z.literal('create'),
@@ -55,6 +65,7 @@ const input = z.discriminatedUnion('action', [
 			.optional(),
 		repoPaths: z.array(z.string().max(4096)).max(20).optional(),
 		kickoff: z.string().max(20000).optional(),
+		designer,
 		start: z.boolean().optional()
 	}),
 	z.object({ action: z.literal('linear_search'), term: z.string().trim().min(1).max(200) }),
@@ -91,7 +102,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			await sendBack(ctx.userId, i.cardId, i.note);
 			break;
 		case 'start':
-			await startTicket(ctx.userId, i.cardId, i.repoPaths, i.kickoff);
+			await startTicket(ctx.userId, i.cardId, i.repoPaths, i.kickoff, '', false, i.designer);
 			break;
 		case 'create': {
 			const { action: _, ...card } = i;

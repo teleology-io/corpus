@@ -31,6 +31,7 @@ import {
 	conductorSend,
 	conductorStart,
 	conductorStop,
+	host,
 	workbenchRepos
 } from './wrx/index.js';
 
@@ -124,8 +125,12 @@ interface TicketMeta {
 	kickoff?: string;
 	/** Started while the machine was at its ticket limit: starts when a slot frees up. */
 	queuedAt?: string | null;
+	/** A Designer agent on the ticket's thread, and which agent CLI and model it runs. */
+	designer?: TicketDesigner | null;
 }
 export type TicketSource = { provider: string; ref: string; url: string };
+/** `provider` is claude, codex or acp:<id>; an empty model is the agent's default. */
+export type TicketDesigner = { provider: string; model: string };
 
 /** The card's repositories, reading cards started before multi-repository support too. */
 const reposOf = (m: TicketMeta): RepoMeta[] =>
@@ -205,7 +210,11 @@ export async function availableRepos(
 }
 
 /** The agents on a ticket thread: the Builder leads; your reviewers check its work before the PR. */
-export function ticketTeam(userId: string, preReview: boolean) {
+export function ticketTeam(
+	userId: string,
+	preReview: boolean,
+	designer: TicketDesigner | null = null
+) {
 	// Full access: the Builder runs tests, builds and git in its worktrees (bypassPermissions).
 	const builder = {
 		provider: 'claude',
@@ -216,7 +225,20 @@ export function ticketTeam(userId: string, preReview: boolean) {
 		name: 'Builder',
 		role: 'Implements the ticket end to end and owns the thread: only the Builder ends it.'
 	};
-	if (!preReview) return [builder];
+	// Writes too: it may make the assets it designs (images, icons, styles), and runs unattended.
+	const design = designer
+		? [
+				{
+					provider: designer.provider,
+					mode: 'implement',
+					fullAccess: true,
+					model: designer.model,
+					name: 'Designer',
+					role: 'Owns product, UX and visual design for this ticket: user flows, layout, interaction states, copy and accessibility. Gives the Builder concrete, buildable recommendations and reviews the UI it builds. Makes design assets (images, icons, styles) only when the Builder asks, and says which files it changed. Always end by mentioning @builder. Never write a CONDUCTOR: line.'
+				}
+			]
+		: [];
+	if (!preReview) return [builder, ...design];
 	const { reviewers } = getReviewerSettings(userId);
 	const brief =
 		'In this thread you review the Builder’s uncommitted changes in its worktree(s) before a PR is opened. ' +
@@ -225,6 +247,7 @@ export function ticketTeam(userId: string, preReview: boolean) {
 		'Never write a CONDUCTOR: line.';
 	return [
 		builder,
+		...design,
 		...reviewers.map((r) => ({
 			provider: 'claude',
 			mode: 'review',
@@ -593,6 +616,7 @@ export async function board(userId: string) {
 							.filter(Boolean)
 					: (meta.repoPaths ?? []),
 				kickoff: meta.kickoff ?? '',
+				designer: meta.designer ?? null,
 				prs: reposOf(meta).flatMap((r) =>
 					r.pr?.url ? [{ repo: r.pr.repo, number: r.pr.number, url: r.pr.url }] : []
 				),
@@ -640,7 +664,16 @@ export async function board(userId: string) {
 	}
 
 	const repos = await availableRepos(userId, settings);
-	return { cards, activity: await activity(userId), settings, repos };
+	// Agents a ticket's Designer can run on: the two CLIs and the ACP agents set up in Workbench.
+	const agents = [
+		{ id: 'claude', name: 'Claude Code' },
+		{ id: 'codex', name: 'Codex' },
+		...((host(userId).store.state.acpAgents ?? []) as { id: string; name: string }[]).map((a) => ({
+			id: `acp:${a.id}`,
+			name: `${a.name} (ACP)`
+		}))
+	];
+	return { cards, activity: await activity(userId), settings, repos, agents };
 }
 
 /**
@@ -1114,7 +1147,9 @@ export async function startTicket(
 	/** Set when Conductor hands a stuck ticket to a fresh agent: why the last one got stuck. */
 	stuck = '',
 	/** Conductor is starting it from the queue: a slot is already free. */
-	fromQueue = false
+	fromQueue = false,
+	/** Who designs, picked at Start; undefined keeps the card's. */
+	designerPick?: TicketDesigner | null
 ) {
 	const [row] = await db
 		.select({
@@ -1142,6 +1177,7 @@ export async function startTicket(
 	const tref = source?.ref || ref(row.provider, row);
 	const ticketUrl = row.url || source?.url || '';
 	kickoff ||= startMeta.kickoff ?? '';
+	const designer = designerPick === undefined ? (startMeta.designer ?? null) : designerPick;
 	// The previous thread was removed: open a new one in the same worktrees, keeping branches and PRs.
 	const previous = row.card.chatId ? reposOf(row.card.meta as TicketMeta) : [];
 	let chosen: string[] = [];
@@ -1187,7 +1223,8 @@ export async function startTicket(
 						repoPaths: chosen,
 						kickoff,
 						queuedAt: new Date().toISOString(),
-						blocked: null
+						blocked: null,
+						designer
 					} satisfies TicketMeta
 				})
 				.where(eq(card.id, cardId));
@@ -1277,6 +1314,16 @@ export async function startTicket(
 							: [])
 					]
 				: []),
+			...(designer
+				? [
+						'',
+						// In code spans, like the reviewers below, so this message wakes only the Builder.
+						'A `@designer` is on this ticket. If the change has a user-facing part, mention it once your',
+						'spec is written (a plain @mention, not in code formatting) with that part of the spec and ask',
+						'for the flow, layout, states and copy; once the UI is built, ask it to review it, listing the',
+						'files. It can make design assets you ask for. Decide what to take; you own the ticket.'
+					]
+				: []),
 			...(preReview
 				? [
 						'',
@@ -1308,7 +1355,7 @@ export async function startTicket(
 				}-${cardId.slice(0, 6)}`,
 				title: tref ? `${tref} ${row.title}` : row.title,
 				prompt,
-				team: ticketTeam(userId, preReview)
+				team: ticketTeam(userId, preReview, designer)
 			});
 		} catch (e) {
 			error(400, e instanceof Error ? e.message : 'Couldn’t start agents');
@@ -1322,6 +1369,7 @@ export async function startTicket(
 				blocked: null,
 				handledAt: null,
 				autoFixes: 0,
+				designer,
 				...(stuck ? {} : { escalated: false })
 			});
 			watch(userId);
@@ -1347,6 +1395,7 @@ export async function startTicket(
 					workspaceId: started.repos[0].workspaceId,
 					repos: started.repos,
 					ticketBody: description.slice(0, 6000) || null,
+					designer,
 					blocked: null,
 					summary: null,
 					handledAt: null
@@ -1512,6 +1561,7 @@ export async function createCard(
 		source?: TicketSource | null;
 		repoPaths?: string[];
 		kickoff?: string;
+		designer?: TicketDesigner | null;
 		start?: boolean;
 	},
 	actor = 'you'
@@ -1539,7 +1589,8 @@ export async function createCard(
 		await patchMeta(existing.id, {
 			...(input.source ? { source: input.source } : {}),
 			...(input.repoPaths?.length ? { repoPaths: input.repoPaths } : {}),
-			...(input.kickoff?.trim() ? { kickoff: input.kickoff.trim() } : {})
+			...(input.kickoff?.trim() ? { kickoff: input.kickoff.trim() } : {}),
+			...(input.designer !== undefined ? { designer: input.designer } : {})
 		});
 		if (input.start) {
 			const how = await startTicket(
@@ -1563,7 +1614,8 @@ export async function createCard(
 	const meta = {
 		...(input.source ? { source: input.source } : {}),
 		...(input.repoPaths?.length ? { repoPaths: input.repoPaths } : {}),
-		...(input.kickoff?.trim() ? { kickoff: input.kickoff.trim() } : {})
+		...(input.kickoff?.trim() ? { kickoff: input.kickoff.trim() } : {}),
+		...(input.designer ? { designer: input.designer } : {})
 	} satisfies TicketMeta;
 	const [row] = await db
 		.insert(card)

@@ -100,6 +100,11 @@
 	let chosen = $state<Record<string, boolean>>({});
 	// The human's own words for the agents at Start: a plan or a sharper definition.
 	let kickoff = $state('');
+	// The ticket's Designer: an agent id ('' for none) and a model ('' for the agent's default).
+	let designerAgent = $state('');
+	let designerModel = $state('');
+	// Each agent's models, asked of the agents themselves when a ticket is first opened.
+	let models = $state<Record<string, { value: string; label: string }[]>>({});
 	const chosenPaths = $derived(data.repos.filter((r) => chosen[r.path]).map((r) => r.path));
 	const canStart = (c: ConductorCard) =>
 		c.kind === 'ticket' && !c.chatId && (c.column === 'inbox' || c.column === 'today');
@@ -108,6 +113,13 @@
 		selectedId = card.id;
 		note = '';
 		kickoff = card.kickoff ?? '';
+		designerAgent = card.designer?.provider ?? '';
+		designerModel = card.designer?.model ?? '';
+		if (!Object.keys(models).length)
+			void fetch('/api/wrx/models')
+				.then((r) => (r.ok ? r.json() : {}))
+				.then((m) => (models = m))
+				.catch(() => {});
 		// The repositories picked when the card was made, else the only one there is.
 		chosen = card.repoPaths.length
 			? Object.fromEntries(card.repoPaths.map((p) => [p, true]))
@@ -124,6 +136,7 @@
 				action: 'start',
 				cardId: card.id,
 				kickoff,
+				designer: designerAgent ? { provider: designerAgent, model: designerModel } : null,
 				...(again ? {} : { repoPaths: chosenPaths })
 			})
 		)
@@ -620,6 +633,39 @@
 						<p class="text-xs text-muted">Working in {selected.repos.join(', ')}</p>
 					{/if}
 					{#if canStart(selected) || selected.chatGone}
+						<div class="text-sm">
+							<span class="font-semibold">Designer</span>
+							<span class="block text-xs text-muted"
+								>Joins the ticket thread for flows, layout, states and copy, and reviews the UI.</span
+							>
+							<div class="mt-2 flex gap-2">
+								<select
+									bind:value={designerAgent}
+									onchange={() => (designerModel = '')}
+									aria-label="Designer agent"
+									class="rounded-lg border border-line bg-surface px-2 py-1 text-sm"
+								>
+									<option value="">None</option>
+									{#each data.agents as a (a.id)}
+										<option value={a.id}>{a.name}</option>
+									{/each}
+								</select>
+								{#if designerAgent}
+									<input
+										bind:value={designerModel}
+										list="designer-models"
+										aria-label="Designer model"
+										placeholder="Model (agent's default)"
+										class="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1 text-sm"
+									/>
+									<datalist id="designer-models">
+										{#each models[designerAgent] ?? [] as m (m.value)}
+											<option value={m.value}>{m.label}</option>
+										{/each}
+									</datalist>
+								{/if}
+							</div>
+						</div>
 						<label class="block text-sm font-semibold"
 							>Kickstart prompt <span class="font-normal text-muted">(optional)</span><textarea
 								bind:value={kickoff}

@@ -4249,7 +4249,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			modal(
 				'Add a task',
 				'Say what needs doing and how you’ll know it’s done. Tick Search Linear to find an issue as you type and link it.',
-				`${field('What needs doing?', 'title', 'e.g. Add session expiry tests')}<label class="check"><input type="checkbox" id="linear-on" ${localStorage.getItem('wrx.taskLinear') === '1' ? 'checked' : ''}> Search Linear</label><div id="linear-results" class="linear-results"></div><label>Details<textarea name="body" rows="4" placeholder="The goal, what's out of scope and what done looks like. Filled in from Linear when you link an issue."></textarea></label><label>Kickstart prompt <small>optional</small><textarea name="kickoff" rows="3" placeholder="A plan, a sharper definition, or how you want it done. Sent to the agents word for word."></textarea></label>${repoField}<label class="check"><input type="checkbox" name="start" checked> Start agents now</label>`,
+				`${field('What needs doing?', 'title', 'e.g. Add session expiry tests')}<label class="check"><input type="checkbox" id="linear-on" ${localStorage.getItem('wrx.taskLinear') === '1' ? 'checked' : ''}> Search Linear</label><div id="linear-results" class="linear-results"></div><label>Details<textarea name="body" rows="4" placeholder="The goal, what's out of scope and what done looks like. Filled in from Linear when you link an issue."></textarea></label><label>Kickstart prompt <small>optional</small><textarea name="kickoff" rows="3" placeholder="A plan, a sharper definition, or how you want it done. Sent to the agents word for word."></textarea></label>${repoField}<label>Designer <small>optional: joins the thread for flows, layout, states and copy</small><select name="designerProvider"><option value="" selected>None</option>${providerOptions('')}</select></label><label id="designer-model" hidden>Designer model <small>optional: defaults to the agent's setting</small><input name="designerModel" list="designer-models" placeholder="Leave empty for the agent's default"><datalist id="designer-models"></datalist></label><label class="check"><input type="checkbox" name="start" checked> Start agents now</label>`,
 				'Add task',
 				async (body, form) => {
 					const repoPaths = repos.length > 1 ? form.getAll('repoPaths') : [repos[0].path];
@@ -4262,6 +4262,9 @@ export function mountWrx(root, { onSidebar } = {}) {
 						kickoff: body.kickoff,
 						repoPaths,
 						source: picked,
+						designer: body.designerProvider
+							? { provider: body.designerProvider, model: body.designerModel || '' }
+							: null,
 						start
 					});
 					toast(
@@ -4277,6 +4280,24 @@ export function mountWrx(root, { onSidebar } = {}) {
 				}
 			);
 			const form = $('#modal-form');
+			let designerModels = {};
+			form.elements.designerProvider.onchange = (event) => {
+				const provider = event.target.value;
+				$('#designer-model').hidden = !provider;
+				form.elements.designerModel.value = '';
+				const fill = () =>
+					($('#designer-models').innerHTML = (designerModels[provider] || [])
+						.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`)
+						.join(''));
+				fill();
+				if (provider && !Object.keys(designerModels).length)
+					api('models')
+						.then((c) => {
+							designerModels = c;
+							fill();
+						})
+						.catch(() => {});
+			};
 			// form.title is the form's own title attribute, so look the fields up by name.
 			const title = form.elements.namedItem('title');
 			const toggle = $('#linear-on');

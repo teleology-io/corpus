@@ -28,6 +28,7 @@ export interface ConductorCard {
 	repoPaths: string[];
 	/** The human's words for the agents, saved when the card was made. */
 	kickoff?: string;
+	designer?: { provider: string; model: string } | null;
 	/** One PR per repository the agent changed. */
 	prs: { repo: string; number: number; url: string }[];
 	/** Why a working ticket needs you (agent asked, failed, CI red, PR couldn't open). */

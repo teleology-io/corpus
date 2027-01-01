@@ -13,7 +13,15 @@ import { blockMarkdown, editNote, noteDocument } from '../../src/lib/server/mcp/
 import { TableKit } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
 import { handleMessage, tool } from '../../src/lib/server/mcp/protocol.js';
-import { agentArgs, Engine, parseMcpList, Store } from '../../src/lib/server/wrx/core.js';
+import {
+	agentArgs,
+	Engine,
+	grokAllows,
+	grokArgs,
+	parseMcpList,
+	summaryArgs,
+	Store
+} from '../../src/lib/server/wrx/core.js';
 
 const define = tool<null>();
 const tools = [
@@ -166,6 +174,45 @@ describe('agent MCP access', () => {
 			{ name: 'plugin:a:b', status: 'Failed' }
 		]);
 		expect(parseMcpList('codex', '[{"name":"linear","enabled":true}]')).toHaveLength(1);
+		expect(parseMcpList('grok', '[{"name":"linear","enabled":true}]')).toEqual([
+			{ name: 'linear', status: 'Configured' }
+		]);
+		expect(parseMcpList('grok', '[{"name":"off","disabled":true}]')).toEqual([
+			{ name: 'off', status: 'Disabled' }
+		]);
+	});
+	it('builds Grok ACP args and gates its permission requests', () => {
+		expect(grokArgs(['/uploads'])).toEqual([
+			'--add-dir',
+			'/uploads',
+			'agent',
+			'--no-leader',
+			'stdio'
+		]);
+		expect(grokArgs([], true)).toContain('--always-approve');
+		expect(summaryArgs('grok')).toEqual(
+			expect.arrayContaining(['-p', '--permission-mode', 'plan', '--output-format', 'plain'])
+		);
+		const reader = { mode: 'assess', mcp: ['linear'] };
+		expect(
+			grokAllows(reader, {
+				rawInput: { variant: 'MCPTool', tool_name: 'corpus__repo_search' }
+			})
+		).toBe(true);
+		expect(
+			grokAllows(reader, { rawInput: { variant: 'MCPTool', tool_name: 'linear__search' } })
+		).toBe(false);
+		expect(
+			grokAllows(reader, { _meta: { 'x.ai/tool': { name: 'search_tool', read_only: false } } })
+		).toBe(true);
+		expect(grokAllows(reader, { _meta: { 'x.ai/tool': { read_only: true } } })).toBe(true);
+		expect(grokAllows(reader, { _meta: { 'x.ai/tool': { read_only: false } } })).toBe(false);
+		expect(
+			grokAllows(
+				{ mode: 'implement', mcp: ['linear'] },
+				{ rawInput: { variant: 'MCPTool', tool_name: 'linear__search' } }
+			)
+		).toBe(true);
 	});
 });
 

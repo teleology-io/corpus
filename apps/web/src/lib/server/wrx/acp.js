@@ -45,8 +45,9 @@ export function parseAcpAgents(text) {
 export class AcpClient {
 	/**
 	 * @param {(line: string) => void} write sends one JSON-RPC message line to the agent's stdin
-	 * @param {{ emit: (event: object) => void, writes: () => boolean }} hooks `emit` receives Claude-style
-	 *   stream events; `writes` says whether the member may change files right now
+	 * @param {{ emit: (event: object) => void, writes: () => boolean, allow?: (toolCall: Json) => boolean }} hooks
+	 *   `emit` receives Claude-style stream events; `writes` says whether the member may change files
+	 *   right now; `allow`, when given, decides each permission request instead
 	 */
 	constructor(write, hooks) {
 		this.write = write;
@@ -79,11 +80,11 @@ export class AcpClient {
 		return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
 	}
 	/**
-	 * Starts or reloads the session, on `model` when one is given. `mcp(capabilities)` returns the MCP
-	 * servers to offer.
-	 * @param {{ cwd: string, sessionId: string | null, model: string, mcp: (capabilities: Json) => object[] }} options
+	 * Starts or reloads the session, on `model` and in session mode `mode` when given. `mcp(capabilities)`
+	 * returns the MCP servers to offer.
+	 * @param {{ cwd: string, sessionId: string | null, model: string, mode?: string, mcp: (capabilities: Json) => object[] }} options
 	 */
-	start({ cwd, sessionId, model, mcp }) {
+	start({ cwd, sessionId, model, mode, mcp }) {
 		this.ready = (async () => {
 			const init = await this.request('initialize', {
 				protocolVersion: PROTOCOL_VERSION,
@@ -129,6 +130,8 @@ export class AcpClient {
 						`This agent doesn't let Workbench pick its model. Choose "Agent default" for it, and set the model in the agent's own config.`
 					);
 			}
+			if (mode && session.modes?.currentModeId !== mode)
+				await this.request('session/set_mode', { sessionId: this.sessionId, modeId: mode });
 			return /** @type {string} */ (this.sessionId);
 		})();
 		return this.ready;
@@ -223,7 +226,9 @@ export class AcpClient {
 		if (msg.method === 'session/request_permission') {
 			// Writers get every tool; read-only members only tools that don't change anything.
 			const { toolCall, options = [] } = msg.params || {};
-			const allow = this.hooks.writes() || SAFE_KINDS.has(toolCall?.kind);
+			const allow = this.hooks.allow
+				? this.hooks.allow(toolCall)
+				: this.hooks.writes() || SAFE_KINDS.has(toolCall?.kind);
 			const kinds = allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
 			const option = kinds
 				.map((k) => options.find((/** @type {Json} */ o) => o.kind === k))

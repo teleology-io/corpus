@@ -39,7 +39,13 @@ function fakeAgent(bin: string, args: string[], caps: Record<string, unknown>) {
 					setImmediate(() => child.stdout.emit('data', `${JSON.stringify(m)}\n`));
 				const result = (r: unknown) => send({ jsonrpc: '2.0', id: msg.id, result: r });
 				if (msg.method === 'initialize') result({ protocolVersion: 1, agentCapabilities: caps });
-				if (msg.method === 'session/new') result({ sessionId: 'acp-1' });
+				if (msg.method === 'session/new')
+					result({
+						sessionId: 'acp-1',
+						modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'ask' }] }
+					});
+				if (msg.method === 'session/set_mode' || msg.method === 'session/set_config_option')
+					result({});
 				if (msg.method === 'session/load') {
 					// Replayed history, which the thread already shows.
 					send({
@@ -609,6 +615,97 @@ describe('ACP agents', () => {
 			model: 'x'
 		});
 		expect(() => engine.addMember('c', { provider: 'acp:gone' })).toThrow(/ACP agent/);
+	});
+});
+
+describe('Grok provider', () => {
+	let dir: string;
+	let engine: Engine;
+	let agents: FakeAgent[];
+	const member = (mode = 'assess', extra: Record<string, unknown> = {}) => ({
+		id: 'g',
+		name: 'Grok',
+		handle: 'grok',
+		role: '',
+		provider: 'grok',
+		mode,
+		model: '',
+		color: 0,
+		sessionId: null,
+		status: 'idle',
+		seen: 0,
+		costUsd: 0,
+		...extra
+	});
+	const setup = (m = member()) => {
+		engine.store.state.chats.push({
+			id: 'c',
+			workspaceId: 'w',
+			title: 'Thread',
+			status: 'idle',
+			members: [m],
+			leadId: 'g',
+			messages: [],
+			events: []
+		});
+	};
+	const start = async (text = 'hi') => {
+		engine.turn('c', text);
+		for (let i = 0; i < 8; i++) await tick();
+		return agents.at(-1)!;
+	};
+
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrx-grok-'));
+		agents = [];
+		vi.spyOn(process, 'kill').mockImplementation(() => true);
+		const store = new Store(dir);
+		store.state.workspaces.push({ id: 'w', path: dir, branch: 'main' });
+		engine = new Engine(store, () => {}, ((bin: string, args: string[]) => {
+			const a = fakeAgent(bin, args, { loadSession: true, mcpCapabilities: { http: true } });
+			agents.push(a);
+			return a;
+		}) as never);
+		engine.mcpUrl = 'http://localhost:2222/api/mcp' as never;
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		engine.flushChanges();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('starts Grok over ACP, offers Corpus tools, and uses Ask mode when read-only', async () => {
+		setup();
+		const a = await start();
+		expect(a.bin).toBe('grok');
+		expect(a.args).toEqual(expect.arrayContaining(['agent', '--no-leader', 'stdio']));
+		expect(a.args).not.toContain('--always-approve');
+		expect(a.received.map((m) => m.method)).toEqual([
+			'initialize',
+			'session/new',
+			'session/set_mode',
+			'session/prompt'
+		]);
+		expect(a.received.find((m) => m.method === 'session/new')!.params).toMatchObject({
+			mcpServers: [{ type: 'http', name: 'corpus' }]
+		});
+		expect(a.received.find((m) => m.method === 'session/set_mode')!.params).toMatchObject({
+			modeId: 'ask'
+		});
+	});
+
+	it('lets a writer use Agent mode and always-approve with full access', async () => {
+		setup(member('implement', { fullAccess: true }));
+		const a = await start();
+		expect(a.args).toContain('--always-approve');
+		expect(a.received.find((m) => m.method === 'session/set_mode')).toBeUndefined();
+	});
+
+	it('adds a Grok member and rejects an unknown provider', () => {
+		setup();
+		const m = engine.addMember('c', { provider: 'grok', mode: 'implement' });
+		expect(m).toMatchObject({ provider: 'grok', name: 'Grok 2' });
+		expect(() => engine.addMember('c', { provider: 'gemini' })).toThrow(/Grok/);
 	});
 });
 

@@ -32,6 +32,15 @@ export const AGENTS = [
 		loginNote: 'A browser window opens. Sign in with your ChatGPT account, then come back here.'
 	},
 	{
+		id: 'grok',
+		name: 'Grok Build',
+		by: 'SpaceXAI',
+		bin: 'grok',
+		install: 'curl -fsSL https://x.ai/cli/unified/install.sh | bash',
+		login: 'grok login',
+		loginNote: 'A browser window opens. Sign in with your Grok account, then come back here.'
+	},
+	{
 		id: 'opencode',
 		name: 'OpenCode',
 		by: 'ACP · many model providers, local ones too',
@@ -81,6 +90,17 @@ async function signedIn(agent, env) {
 			return true;
 		} catch (error) {
 			return typeof error.code === 'number' ? false : null;
+		}
+	if (agent.id === 'grok')
+		try {
+			const out = await command('grok', ['whoami', '--format', 'json'], { timeout: 10000, env });
+			return !!JSON.parse(out).isAuthenticated;
+		} catch (error) {
+			try {
+				return !!JSON.parse(String(error.stdout || '')).isAuthenticated;
+			} catch {
+				return typeof error.code === 'number' ? false : null;
+			}
 		}
 	return null;
 }
@@ -308,6 +328,18 @@ export async function agentModels(acpAgents = []) {
 						});
 					});
 				})
+		},
+		grok: {
+			fallback: () => [{ value: 'grok-4.7', label: 'Grok 4.7' }],
+			fetch: async () => {
+				const out = await command('grok', ['models'], { timeout: 20000, env });
+				return out.split('\n').flatMap((line) => {
+					const m = /^\s*[*-]\s+(\S+)/.exec(line);
+					return m
+						? [{ value: m[1], label: m[1] + (/\(default\)/.test(line) ? ' (default)' : '') }]
+						: [];
+				});
+			}
 		}
 	};
 	for (const agent of acpAgents)

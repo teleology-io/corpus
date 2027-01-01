@@ -22,10 +22,10 @@ export const GET: RequestHandler = async ({ locals }) => {
 	return Response.json(await board(ctx.userId));
 };
 
-// The ticket's Designer agent: claude, codex or acp:<id>, and a model (empty: the agent's default).
+// The ticket's Designer agent: claude, codex, grok or acp:<id>, and a model (empty: the agent's default).
 const designer = z
 	.object({
-		provider: z.string().regex(/^(claude|codex|acp:[\w.-]+)$/),
+		provider: z.string().regex(/^(claude|codex|grok|acp:[\w.-]+)$/),
 		model: z.string().trim().max(100).default('')
 	})
 	.nullable()

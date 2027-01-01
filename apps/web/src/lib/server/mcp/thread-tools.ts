@@ -76,7 +76,7 @@ export const team: Tool<AgentCtx>[] = [
 	tool({
 		name: 'agent_models',
 		description:
-			'List the models each agent CLI (claude, codex, ACP agents) offers right now, for thread_add_agent.',
+			'List the models each agent CLI (claude, codex, grok, ACP agents) offers right now, for thread_add_agent.',
 		write: false,
 		input: z.object({}),
 		run: async (ctx) => agentModels(host(ctx.userId).store.state.acpAgents)
@@ -92,7 +92,7 @@ export const team: Tool<AgentCtx>[] = [
 				.min(1)
 				.max(40)
 				.describe('Its purpose as a short label, e.g. "Autosave worker"'),
-			provider: z.string().max(100).default('claude').describe('claude, codex or acp:<id>'),
+			provider: z.string().max(100).default('claude').describe('claude, codex, grok or acp:<id>'),
 			model: z
 				.string()
 				.max(100)

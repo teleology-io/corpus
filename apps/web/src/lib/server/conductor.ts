@@ -129,7 +129,7 @@ interface TicketMeta {
 	designer?: TicketDesigner | null;
 }
 export type TicketSource = { provider: string; ref: string; url: string };
-/** `provider` is claude, codex or acp:<id>; an empty model is the agent's default. */
+/** `provider` is claude, codex, grok or acp:<id>; an empty model is the agent's default. */
 export type TicketDesigner = { provider: string; model: string };
 
 /** The card's repositories, reading cards started before multi-repository support too. */
@@ -664,10 +664,11 @@ export async function board(userId: string) {
 	}
 
 	const repos = await availableRepos(userId, settings);
-	// Agents a ticket's Designer can run on: the two CLIs and the ACP agents set up in Workbench.
+	// Agents a ticket's Designer can run on: the built-in CLIs and the ACP agents set up in Workbench.
 	const agents = [
 		{ id: 'claude', name: 'Claude Code' },
 		{ id: 'codex', name: 'Codex' },
+		{ id: 'grok', name: 'Grok Build' },
 		...((host(userId).store.state.acpAgents ?? []) as { id: string; name: string }[]).map((a) => ({
 			id: `acp:${a.id}`,
 			name: `${a.name} (ACP)`

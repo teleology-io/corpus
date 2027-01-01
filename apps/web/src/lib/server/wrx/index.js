@@ -312,7 +312,7 @@ const json = (code, value) =>
 let toolsCache;
 async function tools() {
 	if (toolsCache && Date.now() - toolsCache.at < 30000) return toolsCache.value;
-	const names = ['git', 'codex', 'claude', 'docker', 'colima'];
+	const names = ['git', 'codex', 'claude', 'grok', 'docker', 'colima'];
 	const entries = await Promise.all(
 		names.map(async (name) => {
 			try {

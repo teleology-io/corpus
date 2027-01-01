@@ -275,7 +275,7 @@ const base: Tool<AgentCtx>[] = [
 			workspaceId: z.string().max(100),
 			title: z.string().trim().min(1).max(200),
 			prompt: z.string().trim().min(1).max(20_000),
-			provider: z.enum(['claude', 'codex']).default('claude'),
+			provider: z.enum(['claude', 'codex', 'grok']).default('claude'),
 			mode: z.enum(['assess', 'implement', 'review']).default('assess')
 		}),
 		run: async (ctx, i) => spawnThread(ctx.userId, ctx.agent.chat, i)
@@ -518,8 +518,8 @@ const conductor: Tool<AgentCtx>[] = [
 				.object({
 					provider: z
 						.string()
-						.regex(/^(claude|codex|acp:[\w.-]+)$/)
-						.describe('claude, codex or acp:<id>'),
+						.regex(/^(claude|codex|grok|acp:[\w.-]+)$/)
+						.describe('claude, codex, grok or acp:<id>'),
 					model: z
 						.string()
 						.trim()

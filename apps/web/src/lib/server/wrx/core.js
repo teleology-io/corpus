@@ -166,7 +166,11 @@ export const agentEnv = (env = process.env) => {
 const missingCli = (provider) =>
 	provider === 'codex'
 		? 'Codex CLI not found on this computer. Install it (npm install -g @openai/codex) or the Codex editor extension, then try again. Settings shows what Workbench can find.'
-		: 'Claude Code CLI not found on this computer. Install it (see claude.com/claude-code), run claude auth login, then try again.';
+		: provider === 'grok'
+			? 'Grok Build CLI not found on this computer. Install it from Settings → Integrations (or curl -fsSL https://x.ai/cli/unified/install.sh | bash), run grok login, then try again.'
+			: 'Claude Code CLI not found on this computer. Install it (see claude.com/claude-code), run claude auth login, then try again.';
+// Built-in agent CLIs. ACP agents from Settings are `acp` members instead.
+export const PROVIDERS = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
 export function dockerEnv(profile) {
 	const env = hostEnv();
 	delete env.DOCKER_CONTEXT;
@@ -178,15 +182,17 @@ const MCP_TOKEN_ENV = 'CORPUS_MCP_TOKEN';
 // Names safe to put in CLI flags. `corpus` is ours and is never an account server.
 const mcpNameOk = {
 	claude: (n) => /^[\w .:-]{1,100}$/.test(n) && n !== 'corpus',
-	codex: (n) => /^[\w-]{1,100}$/.test(n) && n !== 'corpus'
+	codex: (n) => /^[\w-]{1,100}$/.test(n) && n !== 'corpus',
+	grok: (n) => /^[A-Za-z_][\w-]{0,99}$/.test(n) && n !== 'corpus'
 };
-// `claude mcp list` prints "name: command or url - status"; `codex mcp list --json` an array.
+// `claude mcp list` prints "name: command or url - status"; `codex mcp list --json` and
+// `grok mcp list --json` an array.
 export function parseMcpList(provider, out) {
 	const found =
-		provider === 'codex'
+		provider !== 'claude'
 			? JSON.parse(out).map((s) => ({
 					name: String(s.name),
-					status: s.enabled === false ? 'Disabled' : 'Configured'
+					status: s.enabled === false || s.disabled === true ? 'Disabled' : 'Configured'
 				}))
 			: out.split('\n').flatMap((line) => {
 					const m = /^(.+?): .+ - (.+)$/.exec(line.trim());
@@ -464,6 +470,19 @@ export function turnCosts(chat) {
 }
 // One-shot, tool-free run of the member's provider CLI that only writes text.
 export function summaryArgs(provider) {
+	if (provider === 'grok')
+		// Plan mode, so it answers in text without touching anything.
+		return [
+			'-p',
+			'-',
+			'--permission-mode',
+			'plan',
+			'--no-subagents',
+			'--no-memory',
+			'--disable-web-search',
+			'--output-format',
+			'plain'
+		];
 	return provider === 'codex'
 		? ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--json', '-']
 		: ['--print', '--model', 'haiku', '--permission-mode', 'plan', '--output-format', 'text'];
@@ -647,6 +666,34 @@ export function agentArgs(agent, images = [], dirs = [], mcpUrl = null) {
 		// Lets Claude read attached files kept outside the workspace.
 		...dirs.flatMap((d) => ['--add-dir', d])
 	];
+}
+// Grok runs its ACP mode, the only one that takes MCP servers per session; `-p` reads them from config
+// files only. `--no-leader` gives each member its own process instead of Grok's shared background
+// service, so a stop ends just this agent. The model and mode are set over ACP (acp.js).
+export function grokArgs(dirs = [], fullAccess = false) {
+	return [
+		...dirs.flatMap((d) => ['--add-dir', d]),
+		'agent',
+		...(fullAccess ? ['--always-approve'] : []),
+		'--no-leader',
+		'stdio'
+	];
+}
+// Grok's read-only members run in its Ask mode, which has no shell or file writes. Permission requests
+// still come for MCP tools: Corpus's always pass (the endpoint checks the agent itself), servers from
+// the human's own account only for writers that switched them on with /mcp. A refusal ends Grok's turn.
+export const GROK_READ_MODE = 'ask';
+export function grokAllows(agent, toolCall) {
+	const writes = Engine.writes(agent);
+	const mcp =
+		toolCall?.rawInput?.variant === 'MCPTool' ? String(toolCall.rawInput.tool_name || '') : null;
+	if (mcp !== null) {
+		const server = mcp.split('__')[0];
+		return server === 'corpus' || (writes && (agent.mcp ?? []).includes(server));
+	}
+	// Finding an MCP tool is itself a search; Ask mode still needs it to reach Corpus tools.
+	if (toolCall?._meta?.['x.ai/tool']?.name === 'search_tool') return true;
+	return writes || toolCall?._meta?.['x.ai/tool']?.read_only === true;
 }
 export function agentInput(agent, prompt, images = []) {
 	if (agent.provider === 'codex') return prompt;
@@ -1572,10 +1619,10 @@ export class Engine {
 		const acp = String(input.provider || '').startsWith('acp:')
 			? this.store.state.acpAgents?.find((a) => `acp:${a.id}` === input.provider)
 			: null;
-		if (!acp && !['codex', 'claude'].includes(input.provider))
-			throw new Error('Choose Claude, Codex or an ACP agent from Settings');
+		if (!acp && !Object.hasOwn(PROVIDERS, input.provider))
+			throw new Error('Choose Claude, Codex, Grok or an ACP agent from Settings');
 		const requested = requireText(
-			input.name || acp?.name || (input.provider === 'codex' ? 'Codex' : 'Claude'),
+			input.name || acp?.name || PROVIDERS[input.provider],
 			'Agent name',
 			40
 		);
@@ -1873,7 +1920,7 @@ export class Engine {
 	prepareContext(chat, member, w) {
 		// An ACP agent that can't reload a session starts over whenever its process does.
 		if (
-			member.provider === 'acp' &&
+			(member.provider === 'acp' || member.provider === 'grok') &&
 			member.sessionId &&
 			!member.acpLoads &&
 			!this.sessions.has(`${chat.id}:${member.id}`)
@@ -1927,7 +1974,7 @@ export class Engine {
 		chat.summaryTriedAt = chat.messages.length;
 		this.changed();
 		const environment = w.environmentId ? this.store.get('environments', w.environmentId) : null;
-		// ACP agents have no one-shot mode, so a Claude or Codex teammate writes the summary.
+		// ACP agents have no one-shot mode, so a Claude, Codex or Grok teammate writes the summary.
 		const writer =
 			member.provider === 'acp' ? chat.members.find((m) => m.provider !== 'acp') : member;
 		return new Promise((resolve) => {
@@ -1950,7 +1997,7 @@ export class Engine {
 			}, SUMMARY_TIMEOUT_MS);
 			timer.unref?.();
 			if (!writer) {
-				done(null, 'No Claude or Codex agent in this thread to write a summary');
+				done(null, 'No Claude, Codex or Grok agent in this thread to write a summary');
 				return;
 			}
 			try {
@@ -2628,7 +2675,7 @@ export class Engine {
 		const live = this.sessions.get(key);
 		// A process keeps the directories it started with. When a repository was added since (Conductor's
 		// Add repository), start a new one that resumes the same session. ACP agents don't take them.
-		if (live && (live.acp || live.dirs === dirs)) return live;
+		if (live && ((live.acp && member.provider === 'acp') || live.dirs === dirs)) return live;
 		if (live) this.killSession(key);
 		const uploads = this.uploads(chat.id);
 		fs.mkdirSync(uploads, { recursive: true, mode: 0o700 });
@@ -2639,9 +2686,15 @@ export class Engine {
 				`The ACP agent "${member.agentName}" is no longer in Settings → ACP agents. Add it back or remove this member.`
 			);
 		const mcp = this.mcpAccess(chat, member);
+		const grok = member.provider === 'grok';
 		const [bin, ...args] = agent
 			? agent.command.split(/\s+/)
-			: [member.provider, ...agentArgs(member, [], [uploads, ...(chat.extraDirs || [])], mcp.url)];
+			: grok
+				? ['grok', ...grokArgs([uploads, ...(chat.extraDirs || [])], member.fullAccess)]
+				: [
+						member.provider,
+						...agentArgs(member, [], [uploads, ...(chat.extraDirs || [])], mcp.url)
+					];
 		const child = this.spawn(bin, args, {
 			cwd: w.path,
 			env: { ...this.workspaceEnv(w, environment), ...mcp.env },
@@ -2666,16 +2719,19 @@ export class Engine {
 			if (data && s.acp) s.acp.receive(data);
 			else if (data) this.sessionEvent(s, data);
 		};
-		if (agent) {
+		if (agent || grok) {
 			s.acp = new AcpClient((line) => child.stdin.write(line), {
 				emit: (data) => this.sessionEvent(s, data),
-				writes: () => Engine.writes(member)
+				writes: () => Engine.writes(member),
+				...(grok ? { allow: (toolCall) => grokAllows(member, toolCall) } : {})
 			});
 			s.acp
 				.start({
 					cwd: w.path,
 					sessionId: member.sessionId,
 					model: member.model || '',
+					// Grok's own Agent mode asks before every write and shell command; Ask mode has neither.
+					...(grok ? { mode: Engine.writes(member) ? 'default' : GROK_READ_MODE } : {}),
 					// Corpus tools only reach agents that take MCP over HTTP. "offered" becomes "connected"
 					// once the agent calls one (mcpAgent).
 					mcp: (caps) => {
@@ -2948,7 +3004,7 @@ export class Engine {
 			throw new Error("An ACP agent's MCP servers are set in its own config");
 		const out = await command(
 			lead.provider,
-			lead.provider === 'codex' ? ['mcp', 'list', '--json'] : ['mcp', 'list'],
+			lead.provider === 'claude' ? ['mcp', 'list'] : ['mcp', 'list', '--json'],
 			{ cwd: w.path, env: agentEnv(), timeout: 60000 }
 		);
 		return { memberId: lead.id, servers: parseMcpList(lead.provider, out) };

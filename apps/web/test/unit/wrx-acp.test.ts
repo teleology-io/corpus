@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AcpClient, parseAcpAgents } from '../../src/lib/server/wrx/acp.js';
-import { Engine, Store } from '../../src/lib/server/wrx/core.js';
+import { Engine, grokGeneratedImages, grokImagePaths, Store } from '../../src/lib/server/wrx/core.js';
 
 type Rpc = { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown };
 type FakeAgent = EventEmitter & {
@@ -706,6 +706,136 @@ describe('Grok provider', () => {
 		const m = engine.addMember('c', { provider: 'grok', mode: 'implement' });
 		expect(m).toMatchObject({ provider: 'grok', name: 'Grok 2' });
 		expect(() => engine.addMember('c', { provider: 'gemini' })).toThrow(/Grok/);
+	});
+
+	it('posts Grok-generated images to the thread and moves them into the project', async () => {
+		const grokHome = path.join(dir, 'grok-home');
+		const prev = process.env.GROK_HOME;
+		process.env.GROK_HOME = grokHome;
+		try {
+			setup(member('implement'));
+			const a = await start();
+			const slug = path.resolve(dir).replace(/^[\\/]+/, '').replace(/[/\\]/g, '-');
+			const assets = path.join(grokHome, 'agent-host', 'projects', slug, 'assets');
+			fs.mkdirSync(assets, { recursive: true });
+			const png = Buffer.from(
+				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+				'base64'
+			);
+			const generated = path.join(assets, 'sad-puppy.png');
+			const inbound = path.join(assets, 'image-1798852855249-0.png');
+			fs.writeFileSync(generated, png);
+			fs.writeFileSync(inbound, png);
+			fs.writeFileSync(path.join(dir, 'sad-puppy.png'), Buffer.from('taken'));
+			a.stdout.emit(
+				'data',
+				`${JSON.stringify({
+					jsonrpc: '2.0',
+					method: 'session/update',
+					params: {
+						update: {
+							sessionUpdate: 'tool_call',
+							toolCallId: 'img1',
+							kind: 'other',
+							title: 'GenerateImage',
+							status: 'completed',
+							content: [
+								{
+									type: 'content',
+									content: {
+										type: 'text',
+										text: `Successfully generated image at: ${generated}`
+									}
+								}
+							]
+						}
+					}
+				})}\n`
+			);
+			await tick();
+			a.stdout.emit(
+				'data',
+				`${JSON.stringify({ jsonrpc: '2.0', id: a.prompt!.id, result: { stopReason: 'end_turn' } })}\n`
+			);
+			await tick();
+			const msg = engine.store.get('chats', 'c').messages.at(-1);
+			expect(msg.images).toEqual([
+				expect.objectContaining({ name: 'sad-puppy.png', generated: true })
+			]);
+			expect(fs.existsSync(path.join(dir, 'uploads', 'c', `${msg.id}-0.png`))).toBe(true);
+			expect(fs.readFileSync(path.join(dir, 'sad-puppy.png')).toString()).toBe('taken');
+			expect(fs.readFileSync(path.join(dir, 'sad-puppy-1.png'))).toEqual(png);
+			expect(fs.existsSync(generated)).toBe(false);
+			expect(fs.existsSync(inbound)).toBe(true);
+		} finally {
+			if (prev === undefined) delete process.env.GROK_HOME;
+			else process.env.GROK_HOME = prev;
+		}
+	});
+});
+
+describe('grokGeneratedImages', () => {
+	it('reads Grok Build assets for the workspace slug', () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrx-grok-assets-'));
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wrx-grok-home-'));
+		try {
+			const slug = path.resolve(root).replace(/^[\\/]+/, '').replace(/[/\\]/g, '-');
+			const assets = path.join(home, 'agent-host', 'projects', slug, 'assets');
+			fs.mkdirSync(assets, { recursive: true });
+			const png = Buffer.from(
+				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+				'base64'
+			);
+			fs.writeFileSync(path.join(assets, 'out.png'), png);
+			fs.writeFileSync(path.join(assets, 'image-1798852855249-0.png'), png);
+			expect(grokGeneratedImages(root, Date.now(), { GROK_HOME: home }).map((f) => f.name)).toEqual([
+				'out.png'
+			]);
+			expect(grokGeneratedImages(root, Date.now() + 10_000, { GROK_HOME: home })).toEqual([]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+			fs.rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it('takes only GenerateImage result paths inside this workspace assets dir', () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrx-grok-paths-'));
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wrx-grok-home-'));
+		try {
+			const slug = path.resolve(root).replace(/^[\\/]+/, '').replace(/[/\\]/g, '-');
+			const assets = path.join(home, 'agent-host', 'projects', slug, 'assets');
+			fs.mkdirSync(assets, { recursive: true });
+			const png = Buffer.from(
+				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+				'base64'
+			);
+			const out = path.join(assets, 'out.png');
+			const inbound = path.join(assets, 'image-1798852855249-0.png');
+			const other = path.join(root, 'other.png');
+			fs.writeFileSync(out, png);
+			fs.writeFileSync(inbound, png);
+			fs.writeFileSync(other, png);
+			const env = { GROK_HOME: home };
+			expect(
+				grokImagePaths(
+					[
+						{
+							kind: 'tool',
+							name: 'GenerateImage',
+							status: 'done',
+							result: `generated ${out} and also ${inbound} and ${other}`
+						},
+						{ kind: 'tool', name: 'Read', status: 'done', result: other }
+					],
+					root,
+					Date.now(),
+					env
+				)
+			).toEqual([out]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+			fs.rmSync(home, { recursive: true, force: true });
+		}
 	});
 });
 

@@ -554,15 +554,7 @@ const GENERATED_TYPES = {
 	gif: 'image/gif',
 	webp: 'image/webp'
 };
-// Codex's built-in image tool writes $CODEX_HOME/generated_images/<session>/ig_*.png and does not
-// report the file in `exec --json`, so turns look there for images created since they started.
-export function codexGeneratedImages(sessionId, since, env = process.env) {
-	if (!sessionId || /[\/\\]|\.\./.test(sessionId)) return [];
-	const dir = path.join(
-		env.CODEX_HOME || path.join(os.homedir(), '.codex'),
-		'generated_images',
-		sessionId
-	);
+function listGeneratedImages(dir, since) {
 	let names;
 	try {
 		names = fs.readdirSync(dir);
@@ -577,6 +569,64 @@ export function codexGeneratedImages(sessionId, since, env = process.env) {
 		)
 		.sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs)
 		.slice(-8);
+}
+// Codex's built-in image tool writes $CODEX_HOME/generated_images/<session>/ig_*.png and does not
+// report the file in `exec --json`, so turns look there for images created since they started.
+export function codexGeneratedImages(sessionId, since, env = process.env) {
+	if (!sessionId || /[\/\\]|\.\./.test(sessionId)) return [];
+	return listGeneratedImages(
+		path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'generated_images', sessionId),
+		since
+	);
+}
+const GROK_INBOUND = /^image-\d+-\d+\.(png|jpe?g|gif|webp)$/i;
+function grokAssetsDir(root, env = process.env) {
+	if (!root) return '';
+	const slug = path.resolve(root).replace(/^[\\/]+/, '').replace(/[/\\]/g, '-');
+	return path.join(
+		env.GROK_HOME || path.join(os.homedir(), '.grok'),
+		'agent-host',
+		'projects',
+		slug,
+		'assets'
+	);
+}
+// Grok's GenerateImage tool writes ~/.grok/agent-host/projects/<workspace-slug>/assets, not the cwd.
+// The same folder also gets images the human attached to this session (`image-<ms>-<n>.ext`); those
+// stay there and must not be posted on the agent message or moved into the project.
+export function grokGeneratedImages(root, since, env = process.env) {
+	return listGeneratedImages(grokAssetsDir(root, env), since).filter((f) => !GROK_INBOUND.test(f.name));
+}
+// Paths Grok's GenerateImage tool reported this turn. Prefer these over scanning the assets folder.
+// Only files in that workspace's assets dir, not inbound copies, and only those written this turn.
+export function grokImagePaths(blocks, root, since, env = process.env) {
+	const dir = grokAssetsDir(root, env);
+	if (!dir) return [];
+	const prefix = `${path.resolve(dir)}${path.sep}`;
+	const paths = [];
+	for (const b of blocks || []) {
+		if (b.kind !== 'tool' || b.status === 'error') continue;
+		if (!/generate[\s_-]?image|image_gen/i.test(String(b.name || ''))) continue;
+		for (const m of String(b.result || '').matchAll(
+			/(?:^|[\s`'"])(\/[^\s`'"]+\.(?:png|jpe?g|gif|webp))/gi
+		)) {
+			const resolved = path.resolve(m[1]);
+			if (!resolved.startsWith(prefix) || GROK_INBOUND.test(path.basename(resolved))) continue;
+			try {
+				const stat = fs.statSync(resolved);
+				if (
+					!stat.isFile() ||
+					stat.mtimeMs < since - 2000 ||
+					stat.size > 25 * 1024 * 1024
+				)
+					continue;
+			} catch {
+				continue;
+			}
+			paths.push(resolved);
+		}
+	}
+	return paths;
 }
 // Images reach Codex as --image files and Claude as image blocks on stream-json input. Claude runs
 // as one long-lived process per thread member that takes each turn as a stream-json line on stdin.
@@ -2040,8 +2090,26 @@ export class Engine {
 		return path.join(this.store.directory, 'uploads', chatId);
 	}
 	// Copies images an agent generated during its turn into the thread so everyone can see them.
-	postGenerated(chat, msg, member, since) {
-		const found = codexGeneratedImages(member.sessionId, since);
+	// Grok then moves each file into the project working directory (`root`); its tool does not.
+	postGenerated(chat, msg, member, since, root) {
+		const fromTools = grokImagePaths(msg.blocks, root, since)
+			.map((p) => {
+				try {
+					const stat = fs.statSync(p);
+					const ext = GENERATED_EXT[path.extname(p).toLowerCase()];
+					if (!ext || !stat.isFile() || stat.size > 25 * 1024 * 1024) return null;
+					return { name: path.basename(p), path: p, stat };
+				} catch {
+					return null;
+				}
+			})
+			.filter(Boolean);
+		const found =
+			member.provider === 'codex'
+				? codexGeneratedImages(member.sessionId, since)
+				: fromTools.length
+					? fromTools
+					: grokGeneratedImages(root, since);
 		if (!found.length) return;
 		const dir = this.uploads(chat.id);
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -2050,6 +2118,26 @@ export class Engine {
 			const file = `${msg.id}-${i}.${ext}`;
 			fs.copyFileSync(f.path, path.join(dir, file));
 			fs.chmodSync(path.join(dir, file), 0o600);
+			if (member.provider === 'grok' && root) {
+				const name = safeFileName(f.name, `image.${ext}`);
+				let dest = path.join(root, name);
+				if (fs.existsSync(dest)) {
+					const stem = name.replace(new RegExp(`\\.${ext}$`, 'i'), '');
+					for (let n = 1; n < 100 && fs.existsSync(dest); n++)
+						dest = path.join(root, `${stem}-${n}.${ext}`);
+				}
+				try {
+					try {
+						fs.renameSync(f.path, dest);
+					} catch (error) {
+						if (error.code !== 'EXDEV') throw error;
+						fs.copyFileSync(f.path, dest);
+						fs.unlinkSync(f.path);
+					}
+				} catch (error) {
+					console.warn('[wrx] could not move a Grok image into the project:', error.message);
+				}
+			}
 			return { file, name: f.name, type: GENERATED_TYPES[ext], size: f.stat.size, generated: true };
 		});
 	}
@@ -2224,7 +2312,7 @@ export class Engine {
 				? `@${lead?.handle || 'the lead'} added you for one task, so you see only the messages since you joined. Do exactly that task and stay inside the files it names; don't take on other work. If the brief is unclear, ask @${lead?.handle || 'the lead'} one specific question rather than guessing. End with a short report for @${lead?.handle || 'the lead'}: what changed (files), proof that it works, and anything left unresolved.`
 				: '',
 			MODE_PROMPTS[member.mode],
-			member.provider === 'codex'
+			member.provider === 'codex' || member.provider === 'grok'
 				? 'When a visual would help (mockups, ad creative, social posts, diagrams), create it with your built-in image generation tool. Every image you generate is posted to this thread automatically so teammates and the human can see it; refer to it in words rather than by file path.'
 				: '',
 			first
@@ -2492,6 +2580,7 @@ export class Engine {
 				chat.error = msg.error;
 			}
 			if (member.provider === 'codex') this.postGenerated(chat, msg, member, started);
+			if (member.provider === 'grok') this.postGenerated(chat, msg, member, started, w.path);
 			msg.durationMs ??= Date.now() - started;
 			if (msg.status === 'done') {
 				const next = this.route(chat, msg.text, member);

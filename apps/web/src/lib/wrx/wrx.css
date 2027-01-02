@@ -555,7 +555,7 @@
 	border-radius: 3px;
 }
 .wrx .content {
-	padding: 29px 34px 36px;
+	padding: 16px;
 	flex: 1;
 }
 .wrx .overview-top,
@@ -962,7 +962,6 @@
 	border-radius: 7px;
 	overflow: hidden;
 	min-height: 590px;
-	height: calc(100dvh - 397px);
 }
 .wrx .conversation-list {
 	background: var(--background);
@@ -1146,7 +1145,7 @@
 }
 .wrx .task-board {
 	display: grid;
-	grid-template-columns: repeat(6, minmax(170px, 1fr));
+	grid-template-columns: repeat(5, minmax(170px, 1fr));
 	gap: 12px;
 	overflow-x: auto;
 }
@@ -1756,9 +1755,6 @@ html.dark .wrx .terminal-slot {
 	outline-offset: 3px;
 }
 @container wrx (min-width:1500px) {
-	.wrx .content {
-		padding: 35px 48px;
-	}
 	.wrx .workspace-header {
 		padding-left: 48px;
 		padding-right: 48px;
@@ -1773,9 +1769,6 @@ html.dark .wrx .terminal-slot {
 @container wrx (max-width:1100px) {
 	.wrx .brand {
 		padding-left: 18px;
-	}
-	.wrx .content {
-		padding: 24px;
 	}
 	.wrx .workspace-header {
 		padding: 28px 24px;
@@ -1857,9 +1850,6 @@ html.dark .wrx .terminal-slot {
 	.wrx .tabs button {
 		min-height: 44px;
 		font-size: 10px;
-	}
-	.wrx .content {
-		padding: 20px 18px;
 	}
 	.wrx .stats,
 	.wrx .stats.stats-two {
@@ -3548,7 +3538,16 @@ html.dark .wrx .terminal-slot {
 	border-radius: 7px;
 	overflow: hidden;
 	min-height: 590px;
-	height: calc(100dvh - 397px);
+}
+/* Conversations and Files fill the rest of the page below the header; the page scrolls only when
+   that is shorter than their minimum height. */
+.wrx .content:has(> .agent-layout, > .files-layout) {
+	display: flex;
+	flex-direction: column;
+}
+.wrx .content > .agent-layout,
+.wrx .content > .files-layout {
+	flex: 1 1 0;
 }
 .wrx .file-tree {
 	display: flex;

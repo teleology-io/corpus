@@ -2089,6 +2089,30 @@ export function mountWrx(root, { onSidebar } = {}) {
 			render();
 		}
 	}
+	// Deletes the open file from disk after a confirm, then drops it from the tree.
+	function deleteWorkspaceFile(file) {
+		if (!file) return;
+		const wid = fileScope();
+		confirmDanger(
+			'Delete file?',
+			`<code>${esc(agentPath(file))}</code> will be deleted from disk. This can't be undone here; if Git tracks it, you can restore it from Git.`,
+			'Delete file',
+			async () => {
+				await api('file-delete', { workspaceId, root: files.root || undefined, path: file });
+				if (files.workspace !== wid) return;
+				if (files.edit?.path === file) stopEdit();
+				if (files.selected === file) {
+					files.selected = null;
+					files.preview = null;
+					files.comment = null;
+				}
+				const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
+				files.dirs.delete(dir);
+				if (files.results) files.results = files.results.filter((r) => r.path !== file);
+				toast('File deleted');
+			}
+		);
+	}
 	// ─── Files: line comments, collected into the thread's message ─────────────
 	const pickRange = (c, n, extend) =>
 		extend && c
@@ -2167,7 +2191,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 		);
 		if (e)
 			return `<div class="viewer-head"><div class="viewer-path" title="${esc(p.path)}">${crumbs}</div><div class="viewer-meta">${agentsRunning ? '<span class="edit-warn" title="If an agent changes this file before you save, the save is refused so neither of you loses work.">Agents are working</span>' : ''}${e.dirty ? '<span class="edit-dirty">Unsaved</span>' : ''}<button class="text-button" data-action="file-cancel">${e.dirty ? 'Discard' : 'Done'}</button><button class="primary" data-action="file-save" ${e.saving || !e.dirty ? 'disabled' : ''} title="Save (⌘S)">${e.saving ? 'Saving…' : 'Save'}</button></div></div><div class="viewer-body"><div id="editor-slot" class="editor-slot" data-keep></div></div>`;
-		const head = `<div class="viewer-head"><div class="viewer-path" title="${esc(p.path)}">${crumbs}</div><div class="viewer-meta">${editable(p) ? '<button class="text-button" data-action="file-edit" title="Edit this file">Edit</button>' : ''}${p.size != null ? `<span>${bytes(p.size)}</span>` : ''}${isMarkdown ? `<button class="text-button" data-action="md-mode">${files.source ? 'Preview' : 'Source'}</button>` : ''}${state.chats.some((c) => c.workspaceId === workspaceId) ? `<button class="text-button" data-action="mention-file" title="Reference this file in the current conversation">Mention in chat</button>` : ''}<button class="text-button" data-action="copy-file-path">Copy path</button><a class="text-button" href="${rawUrl(p.path)}" target="_blank" rel="noopener noreferrer">Open raw</a></div></div>`;
+		const head = `<div class="viewer-head"><div class="viewer-path" title="${esc(p.path)}">${crumbs}</div><div class="viewer-meta">${editable(p) ? '<button class="text-button" data-action="file-edit" title="Edit this file">Edit</button>' : ''}${p.size != null ? `<span>${bytes(p.size)}</span>` : ''}${isMarkdown ? `<button class="text-button" data-action="md-mode">${files.source ? 'Preview' : 'Source'}</button>` : ''}${state.chats.some((c) => c.workspaceId === workspaceId) ? `<button class="text-button" data-action="mention-file" title="Reference this file in the current conversation">Mention in chat</button>` : ''}<button class="text-button" data-action="copy-file-path">Copy path</button><a class="text-button" href="${rawUrl(p.path)}" target="_blank" rel="noopener noreferrer">Open raw</a><button class="text-button file-delete" data-action="file-delete" title="Delete this file">Delete</button></div></div>`;
 		if (p.loading) return `${head}<div class="viewer-body"><p class="tree-note">Loading…</p></div>`;
 		if (p.error)
 			return `${head}<div class="viewer-body"><pre class="error">${esc(p.error)}</pre></div>`;
@@ -4175,6 +4199,7 @@ export function mountWrx(root, { onSidebar } = {}) {
 			else render();
 		},
 		'file-edit': () => startEdit(),
+		'file-delete': () => deleteWorkspaceFile(files.preview?.path),
 		'file-save': () => saveEdit(),
 		'file-cancel': () => {
 			if (leaveEdit()) render();

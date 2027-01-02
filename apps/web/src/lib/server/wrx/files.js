@@ -164,6 +164,23 @@ export function saveFile(root, rel, content, hash) {
 	return readFilePreview(root, file);
 }
 
+// Deletes one file the user picked in Files. Folders are refused. A symlink is removed itself, never
+// what it points to: the parent folder is resolved, not the entry.
+export function deleteFile(root, rel) {
+	if (typeof rel !== 'string' || !rel.trim()) throw new Error('Invalid path');
+	const clean = rel.replace(/^\/+/, '').replace(/\/+$/, '');
+	const name = path.basename(clean);
+	if (!name || name === '.' || name === '..') throw new Error('Invalid path');
+	const { base, target: dir } = resolveInside(root, path.dirname(clean));
+	const target = path.join(dir, name);
+	const relTarget = path.relative(base, target).split(path.sep).join('/');
+	if (relTarget === '.git' || relTarget.startsWith('.git/') || relTarget.includes('/.git/'))
+		throw new Error('Files inside .git cannot be deleted here');
+	if (fs.lstatSync(target).isDirectory()) throw new Error('Folders cannot be deleted here');
+	fs.unlinkSync(target);
+	return { path: relTarget };
+}
+
 // Streams a workspace file with HTTP range support (media seeking; Safari requires it). Responses are
 // sandboxed so a repository's SVG or HTML can never run script on the Workbench origin.
 export function serveRaw(request, root, rel) {

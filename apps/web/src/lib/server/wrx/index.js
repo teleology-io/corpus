@@ -11,7 +11,14 @@ import { parseAcpAgents } from './acp.js';
 import { AGENTS, agentModels, agentStatus, testAgent } from './agent-setup.js';
 import { checkpointDiff } from './checkpoints.js';
 import { chooseDirectory, listDirectories } from './directories.js';
-import { listDirectory, readFilePreview, saveFile, searchFiles, serveRaw } from './files.js';
+import {
+	deleteFile,
+	listDirectory,
+	readFilePreview,
+	saveFile,
+	searchFiles,
+	serveRaw
+} from './files.js';
 import {
 	Store,
 	Engine,
@@ -875,6 +882,9 @@ export async function handleWrx({ request, url, route, userId, corpusWorkspaceId
 					body.content,
 					body.hash
 				);
+				break;
+			case 'file-delete':
+				result = deleteFile(await engine.fileRoot(body.workspaceId, body.root), body.path);
 				break;
 			default:
 				return json(404, { error: 'Route not found' });
